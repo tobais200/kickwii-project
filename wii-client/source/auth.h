@@ -20,7 +20,6 @@ int auth_refresh_now(void);
 void auth_logout(void);
 int auth_irc_snapshot(char *token,int ts,char *login,int ls);
 int auth_kick_send(unsigned long broadcaster,const char *text);
-int auth_kick_send_reply(unsigned long broadcaster,const char *text,const char *reply_to);
 long auth_api(const char *method,const char *path,const char *json,char *out,size_t cap);
 int auth_json_escape(const char *in,char *out,size_t cap);
 int auth_scope(const char *scope);

@@ -8,7 +8,7 @@ K("Ver tu canal (título y categoría)",
 K("Cambiar título y categoría",
   "Change title and category","Changer le titre et la catégorie","Titel und Kategorie ändern","Cambiare titolo e categoria","Titel en categorie wijzigen","Alterar título e categoria",
   "タイトルとカテゴリーの変更","更改标题和分类","제목과 카테고리 변경")
-K("Tu sesión no tiene el permiso \"%s\" (%s).\n\nEl desarrollador tiene que habilitarlo en la app KickWii de Kick. Después entra a Mi cuenta, Cerrar sesión, y volvé a iniciar sesión para aprobarlo.\n\nNo se hizo ningún cambio.",
+K("Tu sesión no tiene el permiso \"%s\" (%s).\n\nEl desarrollador tiene que habilitarlo en la app KickWii de Kick. Después entrá a Mi cuenta, Cerrar sesión, y volvé a iniciar sesión para aprobarlo.\n\nNo se hizo ningún cambio.",
   "Your session does not have the \"%s\" permission (%s).\n\nThe developer has to enable it in the KickWii app on Kick. Then go to My account, Sign out, and sign in again to approve it.\n\nNothing was changed.",
   "Ta session n'a pas l'autorisation \"%s\" (%s).\n\nLe développeur doit l'activer dans l'app KickWii sur Kick. Ensuite, va dans Mon compte, Déconnexion, puis reconnecte-toi pour l'approuver.\n\nAucune modification n'a été faite.",
   "Deine Sitzung hat die Berechtigung \"%s\" nicht (%s).\n\nDer Entwickler muss sie in der KickWii-App bei Kick aktivieren. Dann Mein Konto > Abmelden wählen und dich erneut anmelden, um sie zu bestätigen.\n\nEs wurde nichts geändert.",

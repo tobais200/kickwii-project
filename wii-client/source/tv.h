@@ -17,7 +17,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.1"
+#define TV_VERSION "1.2"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) KickWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/KickWii/"
 #define TV_APP_NAME    "KickWii"
@@ -34,6 +34,11 @@ typedef struct { int x, y, valid, virt, idle; u32 held; } in_ptr_t;
 extern in_ptr_t in_ptr;
 void input_init(void);
 u32  in_poll(void);
+void in_flush(void);                 /* tras una carga bloqueante: ignorar botones hasta soltarlos */
+int  in_plus_edge(u32 d);            /* + fresco, confirmado ~90 ms despues; se cancela si llega A */
+void in_plus_cancel(void);           /* clips/VOD: no dejar un + pendiente cambiar la vista */
+int  in_minus_edge(u32 d);           /* - con la misma ventana de 90 ms y cancelacion por A */
+void in_minus_cancel(void);
 int  in_key(void);
 void in_inject_key(int k);
 void in_inject_btn(u32 b);
@@ -74,7 +79,9 @@ void ui_panel(int x, int y, int w, int h, const char *title);
 void ui_spinner(int cx, int cy, int r);
 int  ui_wrap(const void *font, const char *text, int maxw, char ***lines);
 void ui_toast(const char *msg);
+void qr_draw(const char *url);          /* mismo renderer que el login QR */
 void ui_draw_toast(int ybottom);
+int  ui_toast_visible(void);
 void ui_logo(int x, int y, int s);
 void ui_busy_tick(void);
 /* intro.c: pantalla de arranque + musica */
@@ -178,6 +185,41 @@ int  kw_channel(const char *slug, kstream_t *s, char *err, int esz);
 int  kw_play_url(const kstream_t *s, char *url, int usz, char *refresh, int rsz, int *max_h, char *err, int esz);
 int  kick_parse_channel(const char *json, kstream_t *info, char *url, int usz);
 
+/* ---- clips del canal (v1.2, solo lectura: no se crean clips) ----
+   Kick publica los clips solo en 1080p60 (la Wii no puede); se reproducen con los
+   segmentos 360p30 del VOD del mismo directo (mismos numeros de segmento). Solo
+   funciona si ese directo sigue entre los ultimos VODs del canal (playable=1). */
+typedef struct {
+    char id[48], live_id[24];
+    char title[160], creator[48], cat[48], created[32];
+    char thumb[256], url[200];
+    int  views, duration, mature, playable;
+} kclip_t;
+typedef struct { kclip_t *v; int n, cap; int hidden; char cursor[200]; int more; } kcliplist_t;
+void kcliplist_clear(kcliplist_t *l);
+/* period: 0 = 24 h, 1 = 7 dias, 2 = 30 dias, 3 = todos. Agrega una pagina (cursor en l). */
+int  kw_clips(const char *slug, int period, kcliplist_t *l, char *err, int esz);
+/* arma en *pl (malloc) una lista HLS con los segmentos 360p del VOD; dur = segundos del clip */
+int  kw_clip_playlist(const char *slug, const kclip_t *c, char **pl, char *err, int esz);
+
+/* ---- VODs (emisiones pasadas) del canal: api/v2/channels/<slug>/videos ---- */
+#define KVOD_MAX 24
+typedef struct {
+    char id[24], title[160], created[32], thumb[256], src[300];
+    int  duration, views, mature, playable;
+} kvod_t;
+typedef struct { kvod_t v[KVOD_MAX]; int n, hidden; char slug[48]; } kvodlist_t;
+/* llena l con las emisiones pasadas (no el directo actual).  >=0 cantidad, -1 error. */
+int  kw_vods(const char *slug, kvodlist_t *l, char *err, int esz);
+/* elige una variante jugable (360p, si no 160p) y deja su URL absoluta en *url (malloc). */
+int  kw_vod_variant(const kvod_t *v, char **url, char *err, int esz);
+
+/* ---- encuesta activa del canal (chat.c; solo lectura, se vota en kick.com) ---- */
+#define POLL_MAXC 6
+typedef struct { int active; char title[128]; int n; char choice[POLL_MAXC][64]; int votes[POLL_MAXC]; int total; long remain_ms; } kpoll_t;
+int  poll_get(kpoll_t *out);   /* 1 si hay una encuesta activa */
+int  poll_gen(void);
+
 extern int k_chat_on;
 /* badge: 1 moderador, 2 broadcaster, 4 suscriptor, 8 VIP. echo = eco local aun sin id de Kick. */
 enum { CB_MOD = 1, CB_OWNER = 2, CB_SUB = 4, CB_VIP = 8 };
@@ -191,6 +233,7 @@ void chat_stop(void);
 int chat_gen(void);
 int chat_get(tchat_t *out,int max);
 const char *chat_status(void);
+int chat_connected(void);
 void chat_notice(const char *text);
 int chat_seen_emotes(unsigned long *ids, char (*names)[32], int max);
 int chat_my_badges(void);
@@ -230,7 +273,7 @@ int  thumbs_pending(void);
 void thumbs_frame(void);
 
 /* ---- reproductor (tvplayer.c) ---- */
-enum { TP_IDLE = 0, TP_CONNECTING, TP_BUFFERING, TP_PLAYING, TP_ERROR };
+enum { TP_IDLE = 0, TP_CONNECTING, TP_BUFFERING, TP_PLAYING, TP_ERROR, TP_ENDED };
 enum { VM_AUTO = 0, VM_AUDIO };
 typedef struct {
     int w, h;
@@ -241,6 +284,12 @@ typedef struct {
 } tv_pic_t;
 void  tp_init(void);
 int   tp_play(const char *url, int vmode);
+/* clip: lista HLS en memoria (se copia), se corta a los dur_s segundos; termina en TP_ENDED */
+int   tp_play_clip(const char *playlist, int dur_s);
+/* VOD completo: URL HTTPS de la lista 360p/160p (no mem); clip_mode para empezar de cero y TP_ENDED. */
+int   tp_play_vod(const char *variant_url, int dur_s);
+int   tp_is_clip(void);
+int   tp_is_vod(void);
 void  tp_set_limits(int max_h, const char *refresh_api_url);
 void  tp_stop(void);
 int   tp_state(void);

@@ -2,10 +2,10 @@
 <app version="1">
   <name>KickWii</name>
   <coder>tobais200</coder>
-  <version>1.1</version>
-  <release_date>20261127</release_date>
+  <version>1.2</version>
+  <release_date>20261128</release_date>
   <short_description>Unofficial Kick client for the Nintendo Wii</short_description>
-  <long_description>Watch Kick live streams on your Wii. Browse a live home grid and a category catalog, search for channels, open a channel page, and use live chat (read anonymously, or write when signed in). Live playback is H.264 + AAC decoded on the Wii. There is no VOD support.
+  <long_description>Watch Kick live streams on your Wii. Browse a live home grid and a category catalog, search for channels, open a channel page, play that channel's recent VODs, watch its most popular clips, and use live chat (read anonymously, or write when signed in). An active channel poll is shown at the top of the chat with live results (read-only). Use the D-Pad to pick an option and A to open a QR code and vote on kick.com from your phone; the Wii does not vote. Live playback is H.264 + AAC decoded on the Wii. Clips and VODs play in 360p (or 160p) from the recorded broadcast; clips are limited to a channel's recent broadcasts, and a VOD that cannot be played is shown as unavailable.
 
 Sign in with a QR code. The session is saved on SD, or on USB if no SD is present, and can be refreshed or signed out from Settings. Follow and Subscribe open a QR code to the official Kick page on your phone; the Wii does not make payments or change follows by itself. 4:3 and 16:9 are supported. Adult and gambling channels are hidden by default.
 

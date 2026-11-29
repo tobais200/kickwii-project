@@ -15,7 +15,7 @@ K("También sirven el Classic Controller, el mando de GameCube y un teclado USB.
   "The Classic Controller, the GameCube controller and a USB keyboard also work.\n\n","La manette Classique, la manette GameCube et un clavier USB fonctionnent aussi.\n\n","Classic Controller, GameCube-Controller und USB-Tastatur funktionieren auch.\n\n","Funzionano anche il Classic Controller, il controller GameCube e una tastiera USB.\n\n","De Classic Controller, de GameCube-controller en een USB-toetsenbord werken ook.\n\n","Também funcionam o Classic Controller, o controle de GameCube e um teclado USB.\n\n",
   "クラシックコントローラ、ゲームキューブコントローラ、USBキーボードも使えます。\n\n","也可以使用传统手柄、GameCube 手柄和 USB 键盘。\n\n","클래식 컨트롤러, 게임큐브 컨트롤러, USB 키보드도 쓸 수 있습니다.\n\n")
 K("EXPLORAR CATEGORIAS\n","BROWSE CATEGORIES\n","PARCOURIR LES CATÉGORIES\n","KATEGORIEN ENTDECKEN\n","ESPLORA CATEGORIE\n","CATEGORIEËN VERKENNEN\n","EXPLORAR CATEGORIAS\n","カテゴリーを探す\n","浏览分类\n","카테고리 탐색\n")
-K("+ o Cat.: catalogo de Kick. Cruceta: scroll; A: directos de esa categoria. 1: buscar entre las categorias cargadas; -: grupos reales; 2: actualizar.\n",
+K("+ o Cat.: catálogo de Kick. Cruceta: scroll; A: directos de esa categoría. 1: buscar entre las categorías cargadas; -: grupos reales; 2: actualizar.\n",
   "+ or Cat.: Kick catalog. D-Pad: scroll; A: streams in that category. 1: search the loaded categories; -: real groups; 2: refresh.\n",
   "+ ou Cat. : catalogue Kick. Croix : défiler ; A : lives de cette catégorie. 1 : chercher parmi les catégories chargées ; - : groupes réels ; 2 : actualiser.\n",
   "+ oder Kat.: Kick-Katalog. Steuerkreuz: scrollen; A: Streams dieser Kategorie. 1: in geladenen Kategorien suchen; -: echte Gruppen; 2: aktualisieren.\n",
@@ -25,7 +25,7 @@ K("+ o Cat.: catalogo de Kick. Cruceta: scroll; A: directos de esa categoria. 1:
   "+ または カテゴリ: Kickのカタログ。十字ボタン: スクロール、A: そのカテゴリーの配信。1: 読み込んだカテゴリーを検索、-: グループ、2: 更新。\n",
   "+ 或 分类: Kick 目录。十字键: 滚动;A: 该分类的直播。1: 在已加载的分类中搜索;-: 分组;2: 刷新。\n",
   "+ 또는 카테고리: Kick 카탈로그. 십자 버튼: 스크롤, A: 그 카테고리의 방송. 1: 불러온 카테고리 검색, -: 그룹, 2: 새로고침.\n")
-K("Las portadas se cargan solo al verlas. El proveedor limita la cantidad de paginas: la barra informa el total disponible y cualquier carga parcial.\n\n",
+K("Las portadas se cargan solo al verlas. El proveedor limita la cantidad de páginas: la barra informa el total disponible y cualquier carga parcial.\n\n",
   "Covers load only when shown. The provider limits the number of pages: the bar shows the total available and any partial load.\n\n",
   "Les couvertures se chargent seulement à l'affichage. Le fournisseur limite le nombre de pages : la barre indique le total disponible et tout chargement partiel.\n\n",
   "Cover werden erst beim Anzeigen geladen. Der Anbieter begrenzt die Seitenzahl: Die Leiste zeigt die verfügbare Gesamtzahl und jede Teilladung.\n\n",
@@ -41,7 +41,7 @@ K("(se guarda en sd:/apps/KickWii/server.txt). Con el servidor tenés miniaturas
 K("video por HTTP sin TLS (Proxy 360p) o transcodificado a 270p con ffmpeg.\n\n",
   "video over HTTP without TLS (Proxy 360p) or transcoded to 270p with ffmpeg.\n\n","la vidéo en HTTP sans TLS (Proxy 360p) ou transcodée en 270p avec ffmpeg.\n\n","Video per HTTP ohne TLS (Proxy 360p) oder mit ffmpeg auf 270p umgewandelt.\n\n","video via HTTP senza TLS (Proxy 360p) o transcodificato a 270p con ffmpeg.\n\n","video via HTTP zonder TLS (Proxy 360p) of met ffmpeg omgezet naar 270p.\n\n","vídeo por HTTP sem TLS (Proxy 360p) ou transcodificado para 270p com ffmpeg.\n\n",
   "TLSなしのHTTP動画(Proxy 360p)、またはffmpegで270pに変換した動画が使えます。\n\n","无 TLS 的 HTTP 视频(Proxy 360p)或用 ffmpeg 转码的 270p 视频。\n\n","TLS 없는 HTTP 영상 (Proxy 360p) 또는 ffmpeg로 270p 변환 영상을 쓸 수 있습니다.\n\n")
-K("La Wii descarga miniaturas, avatares, categorias y banners por HTTPS. Video hasta 360p; chat publico WSS de solo lectura, sin listado VOD. ",
+K("La Wii descarga miniaturas, avatares, categorías y banners por HTTPS. Video hasta 360p; chat público WSS de solo lectura, sin listado VOD. ",
   "The Wii downloads thumbnails, avatars, categories and banners over HTTPS. Video up to 360p; read-only public WSS chat, no VOD list. ",
   "La Wii télécharge miniatures, avatars, catégories et bannières en HTTPS. Vidéo jusqu'à 360p ; chat public WSS en lecture seule, sans liste de VOD. ",
   "Die Wii lädt Vorschaubilder, Avatare, Kategorien und Banner per HTTPS. Video bis 360p; öffentlicher WSS-Chat nur lesen, keine VOD-Liste. ",

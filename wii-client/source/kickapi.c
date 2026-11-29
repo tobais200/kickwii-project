@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include "tv.h"
 #include "catalog.h"
+#include "dlog.h"
 #include <curl/curl.h>
 
 char k_server[128] = "";
@@ -377,7 +378,7 @@ int kw_categories_page(int page,kc_category *out,int cap,kc_page *meta,char *err
         if(c.id && c.name[0])out[n++]=c;
     }
     sh_resp_free(&r);
-    if(!meta->page || !arr) {snprintf(err,esz,T("Respuesta de categorias no reconocida."));return -1;}
+    if(!meta->page || !arr) {snprintf(err,esz,T("Respuesta de categorías no reconocida."));return -1;}
     return n;
 }
 
@@ -551,5 +552,242 @@ int kw_play_url(const kstream_t *s, char *url, int usz, char *refresh, int rsz, 
     sh_resp_free(&r);
     if (live != 1 || strncmp(url, "https://", 8)) { snprintf(err, esz, T("%s no est\xc3\xa1 transmitiendo ahora."), s->name); return 0; }
     snprintf(refresh, rsz, "%s", api);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ clips (v1.2) */
+void kcliplist_clear(kcliplist_t *l) { free(l->v); memset(l, 0, sizeof(*l)); }
+static kclip_t *kcliplist_add(kcliplist_t *l) {
+    if (l->n >= l->cap) {
+        int nc = l->cap ? l->cap * 2 : 24;
+        kclip_t *nv = realloc(l->v, nc * sizeof(kclip_t));
+        if (!nv) return NULL;
+        l->v = nv; l->cap = nc;
+    }
+    kclip_t *c = &l->v[l->n++];
+    memset(c, 0, sizeof(*c));
+    return c;
+}
+/* VODs recientes del canal (Kick lista los ultimos ~20 directos): id -> maestra HLS,
+   y metadatos de las emisiones pasadas para la fila/lista de VODs. */
+#define KV_MAX 24
+static struct {
+    char slug[48];
+    int n, vn, hidden;
+    char id[KV_MAX][24];
+    char src[KV_MAX][300];
+    kvod_t vod[KV_MAX];
+} kvods;
+static int load_vods(const char *slug, char *err, int esz) {
+    char url[200]; sh_resp_t r; const char *e;
+    snprintf(url, sizeof(url), "https://kick.com/api/v2/channels/%s/videos", slug);
+    kvods.n = kvods.vn = kvods.hidden = 0; snprintf(kvods.slug, sizeof(kvods.slug), "%s", slug);
+    if (!kget(url, &r, err, esz)) { sh_resp_free(&r); return 0; }
+    const char *d = jws(r.data);
+    for (e = *d == '[' ? jarr_first(d) : NULL; e; e = jarr_next(e)) {
+        const char *v = jget(e, "id"); char src[300], id[24];
+        jcopy(e, "source", src, sizeof(src));
+        id[0] = 0;
+        if (v && *jws(v) == '"') jstr(v, id, sizeof(id));
+        else if (v && !jis_null(v)) snprintf(id, sizeof(id), "%lld", jnum(v));
+        if (id[0] && src[0] && !strncmp(src, "https://", 8) && kvods.n < KV_MAX) {
+            snprintf(kvods.id[kvods.n], sizeof(kvods.id[0]), "%s", id);
+            snprintf(kvods.src[kvods.n], sizeof(kvods.src[0]), "%s", src);
+            kvods.n++;
+        }
+        /* el directo actual no es un VOD pasado */
+        if (is_true(jget(e, "is_live"))) continue;
+        const char *vid = jget(e, "video");
+        if (is_true(jget(vid, "is_pruned")) || (jget(vid, "deleted_at") && !jis_null(jget(vid, "deleted_at")))) {
+            /* se listan en gris si hay sitio; si no, se omiten */
+        }
+        int mature = is_true(jget(e, "is_mature"));
+        if (mature && !k_show_mature) { kvods.hidden++; continue; }
+        if (kvods.vn >= KV_MAX) continue;
+        kvod_t *o = &kvods.vod[kvods.vn];
+        memset(o, 0, sizeof(*o));
+        snprintf(o->id, sizeof(o->id), "%s", id);
+        jcopy(e, "session_title", o->title, sizeof(o->title));
+        jcopy(e, "created_at", o->created, sizeof(o->created));
+        if (!o->created[0]) jcopy(e, "start_time", o->created, sizeof(o->created));
+        jcopy(jget(e, "thumbnail"), "src", o->thumb, sizeof(o->thumb));
+        if (o->thumb[0] && strncmp(o->thumb, "https://", 8)) o->thumb[0] = 0;
+        snprintf(o->src, sizeof(o->src), "%s", src);
+        { long long dur = jnum(jget(e, "duration")); if (dur > 100000) dur /= 1000; if (dur < 0) dur = 0; o->duration = (int)dur; }
+        { const char *vv = jget(e, "views"); if (!vv) vv = jget(e, "viewer_count"); o->views = vv ? (int)jnum(vv) : 0; }
+        o->mature = mature;
+        o->playable = src[0] && !strncmp(src, "https://", 8) &&
+            !is_true(jget(vid, "is_pruned")) &&
+            !(jget(vid, "deleted_at") && !jis_null(jget(vid, "deleted_at")));
+        if (!o->id[0] && !o->title[0] && !o->src[0]) continue;
+        kvods.vn++;
+    }
+    sh_resp_free(&r);
+    return 1;
+}
+static const char *vod_source(const char *live_id) {
+    int i; if (!live_id[0]) return NULL;
+    for (i = 0; i < kvods.n; i++) if (!strcmp(kvods.id[i], live_id)) return kvods.src[i];
+    return NULL;
+}
+int kw_vods(const char *slug, kvodlist_t *l, char *err, int esz) {
+    if (!l) return -1;
+    memset(l, 0, sizeof(*l));
+    if (!valid_slug(slug)) { snprintf(err, esz, "%s", T("Este canal no tiene VODs.")); return -1; }
+    if (strcmp(kvods.slug, slug) || (!kvods.n && !kvods.vn)) {
+        if (!load_vods(slug, err, esz)) return -1;
+    }
+    memcpy(l->v, kvods.vod, sizeof(kvods.vod[0]) * kvods.vn);
+    l->n = kvods.vn; l->hidden = kvods.hidden;
+    snprintf(l->slug, sizeof(l->slug), "%s", slug);
+    return l->n;
+}
+int kw_clips(const char *slug, int period, kcliplist_t *l, char *err, int esz) {
+    static const char *tm[4] = { "day", "week", "month", "all" };
+    char url[512]; sh_resp_t r; const char *e; int n = 0;
+    if (!valid_slug(slug)) { snprintf(err, esz, "%s", T("Clip no disponible.")); return -1; }
+    if (period < 0 || period > 3) period = 2;
+    if (!l->cursor[0] || strcmp(kvods.slug, slug)) { char e2[160]; if (!load_vods(slug, e2, sizeof(e2))) dlog("clips: sin lista de VODs (%s)", e2); }
+    char *ec = sh_urlencode(l->cursor);
+    snprintf(url, sizeof(url), "https://kick.com/api/v2/channels/%s/clips?sort=view&time=%s%s%s", slug, tm[period], l->cursor[0] ? "&cursor=" : "", ec ? ec : "");
+    free(ec);
+    if (!kget(url, &r, err, esz)) { sh_resp_free(&r); return -1; }
+    const char *d = jws(r.data), *arr = jget(d, "clips"), *nc = jget(d, "nextCursor");
+    l->cursor[0] = 0; l->more = 0;
+    if (nc && !jis_null(nc)) {
+        /* nextCursor puede venir como objeto JSON: se reenvia tal cual (texto) */
+        if (*jws(nc) == '"') jstr(nc, l->cursor, sizeof(l->cursor));
+        else { const char *end = jskip(nc); int len = (int)(end - jws(nc)); if (len > 0 && len < (int)sizeof(l->cursor)) { memcpy(l->cursor, jws(nc), len); l->cursor[len] = 0; } }
+        l->more = l->cursor[0] != 0;
+    }
+    for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+        int mature = is_true(jget(e, "is_mature"));
+        if (mature && !k_show_mature) { l->hidden++; continue; }
+        kclip_t *c = kcliplist_add(l);
+        if (!c) break;
+        const char *v;
+        jcopy(e, "id", c->id, sizeof(c->id));
+        v = jget(e, "livestream_id");
+        if (v && *jws(v) == '"') jstr(v, c->live_id, sizeof(c->live_id)); else if (v && !jis_null(v)) snprintf(c->live_id, sizeof(c->live_id), "%lld", jnum(v));
+        jcopy(e, "title", c->title, sizeof(c->title));
+        jcopy(jget(e, "creator"), "username", c->creator, sizeof(c->creator));
+        jcopy(jget(e, "category"), "name", c->cat, sizeof(c->cat));
+        jcopy(e, "created_at", c->created, sizeof(c->created));
+        jcopy(e, "video_url", c->url, sizeof(c->url));
+        if (!c->url[0]) jcopy(e, "clip_url", c->url, sizeof(c->url));
+        jcopy(e, "thumbnail_url", c->thumb, sizeof(c->thumb));
+        /* las miniaturas viejas son PNG 1920x1080 de 1-2 MB: no se bajan */
+        { int tl = strlen(c->thumb); if (tl < 5 || strcmp(c->thumb + tl - 5, ".webp") || strncmp(c->thumb, "https://", 8)) c->thumb[0] = 0; }
+        v = jget(e, "views"); if (!v) v = jget(e, "view_count");
+        c->views = v ? (int)jnum(v) : 0;
+        c->duration = (int)jnum(jget(e, "duration"));
+        c->mature = mature;
+        c->playable = vod_source(c->live_id) && !strncmp(c->url, "https://clips.kick.com/", 23) ? 1 : 0;
+        if (!c->id[0]) { l->n--; continue; }
+        n++;
+    }
+    sh_resp_free(&r);
+    return n;
+}
+static int get_text(const char *url, sh_resp_t *r, char *err, int esz) {
+    sh_request("GET", url, NULL, NULL, NULL, r);
+    if (r->res != 0) { snprintf(err, esz, T("Error de red: %s (revis\xc3\xa1 Internet y la fecha/hora de la Wii)"), r->err); return 0; }
+    if (r->code == 401 || r->code == 403) { snprintf(err, esz, T("Kick denego el acceso al clip (%ld)."), r->code); return 0; }
+    if (r->code < 200 || r->code >= 300 || !r->data || !strstr(r->data, "#EXTM3U")) { snprintf(err, esz, "%s", T("Clip no disponible.")); return 0; }
+    return 1;
+}
+int kw_clip_playlist(const char *slug, const kclip_t *c, char **pl, char *err, int esz) {
+    sh_resp_t r; char *p, *l; int i;
+    static long long seg[512]; int nseg = 0;
+    *pl = NULL;
+    if (strcmp(kvods.slug, slug)) load_vods(slug, err, esz);
+    const char *src = vod_source(c->live_id);
+    if (!src || strncmp(c->url, "https://clips.kick.com/", 23)) { snprintf(err, esz, "%s", T("Clip solo 1080p (sin VOD): no se puede reproducir.")); return 0; }
+    char master[300]; snprintf(master, sizeof(master), "%s", src);
+    /* 1) numeros de segmento del clip (1080p, con EXT-X-BYTERANGE) */
+    if (!get_text(c->url, &r, err, esz)) { sh_resp_free(&r); return 0; }
+    p = r.data;
+    while (p && *p) {
+        l = p; p += strcspn(p, "\r\n"); if (*p) { *p++ = 0; while (*p == '\r' || *p == '\n') p++; }
+        if (!l[0] || l[0] == '#') continue;
+        const char *b = strrchr(l, '/'); b = b ? b + 1 : l;
+        char *end; long long nn = strtoll(b, &end, 10);
+        if (end == b || strncmp(end, ".ts", 3)) continue;
+        if (nseg && seg[nseg - 1] == nn) continue;
+        for (i = 0; i < nseg && seg[i] != nn; i++) ;
+        if (i < nseg) continue;
+        if (nseg < 512) seg[nseg++] = nn;
+    }
+    sh_resp_free(&r);
+    if (!nseg) { snprintf(err, esz, "%s", T("Clip no disponible.")); return 0; }
+    /* 2) variante <= 360p del VOD */
+    if (!get_text(master, &r, err, esz)) { sh_resp_free(&r); snprintf(err, esz, "%s", T("Clip solo 1080p (sin VOD): no se puede reproducir.")); return 0; }
+    char vuri[300] = ""; int best = -1, pend_h = -1;
+    p = r.data;
+    while (p && *p) {
+        l = p; p += strcspn(p, "\r\n"); if (*p) { *p++ = 0; while (*p == '\r' || *p == '\n') p++; }
+        if (!strncmp(l, "#EXT-X-STREAM-INF", 17)) { const char *q = strstr(l, "RESOLUTION="); int w = 0, h = 0; if (q) sscanf(q + 11, "%dx%d", &w, &h); pend_h = h; continue; }
+        if (l[0] && l[0] != '#' && pend_h > 0) { if (pend_h <= 360 && pend_h > best) { best = pend_h; snprintf(vuri, sizeof(vuri), "%s", l); } pend_h = -1; }
+    }
+    sh_resp_free(&r);
+    if (!vuri[0] || strstr(vuri, "://")) { snprintf(err, esz, "%s", T("Clip solo 1080p (sin VOD): no se puede reproducir.")); return 0; }
+    /* base = carpeta de la maestra + carpeta de la variante */
+    char base[600]; char *slash = strrchr(master, '/'); if (!slash) { snprintf(err, esz, "%s", T("Clip no disponible.")); return 0; }
+    slash[1] = 0;
+    char *vs = strrchr(vuri, '/'); if (vs) vs[1] = 0; else vuri[0] = 0;
+    snprintf(base, sizeof(base), "%s%s", master, vuri);
+    size_t cap = 160 + (size_t)nseg * (strlen(base) + 40);
+    char *o = malloc(cap); if (!o) { snprintf(err, esz, T("Sin memoria.")); return 0; }
+    int k = snprintf(o, cap, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n");
+    for (i = 0; i < nseg; i++) k += snprintf(o + k, cap - k, "#EXTINF:10.000,\n%s%lld.ts\n", base, seg[i]);
+    snprintf(o + k, cap - k, "#EXT-X-ENDLIST\n");
+    dlog("clip %s: %d segmentos 360p del VOD %s (%dp)", c->id, nseg, c->live_id, best);
+    *pl = o;
+    return 1;
+}
+
+static void abs_url(const char *base, const char *rel, char *out, int sz) {
+    if (!rel || !rel[0]) { out[0] = 0; return; }
+    if (!strncmp(rel, "https://", 8) || !strncmp(rel, "http://", 7)) { snprintf(out, sz, "%s", rel); return; }
+    if (rel[0] == '/') {
+        const char *s = strstr(base, "://"); s = s ? s + 3 : base;
+        const char *sl = strchr(s, '/');
+        int n = sl ? (int)(sl - base) : (int)strlen(base);
+        snprintf(out, sz, "%.*s%s", n, base, rel);
+        return;
+    }
+    char tmp[400]; snprintf(tmp, sizeof(tmp), "%s", base);
+    char *cut = strrchr(tmp, '/'); if (cut) cut[1] = 0; else tmp[0] = 0;
+    snprintf(out, sz, "%s%s", tmp, rel);
+}
+int kw_vod_variant(const kvod_t *v, char **url, char *err, int esz) {
+    sh_resp_t r; char *p, *l; char best_rel[300] = "", lo_rel[300] = ""; int best_h = -1, lo_h = -1, pend_h = -1;
+    *url = NULL;
+    if (!v || !v->src[0] || strncmp(v->src, "https://", 8) || !v->playable) {
+        snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0;
+    }
+    if (!get_text(v->src, &r, err, esz)) { sh_resp_free(&r); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    p = r.data;
+    while (p && *p) {
+        l = p; p += strcspn(p, "\r\n"); if (*p) { *p++ = 0; while (*p == '\r' || *p == '\n') p++; }
+        if (!strncmp(l, "#EXT-X-STREAM-INF", 17)) {
+            const char *q = strstr(l, "RESOLUTION="); int w = 0, h = 0;
+            if (q) sscanf(q + 11, "%dx%d", &w, &h);
+            pend_h = h; continue;
+        }
+        if (l[0] && l[0] != '#' && pend_h > 0) {
+            if (pend_h <= 360 && pend_h > best_h) { best_h = pend_h; snprintf(best_rel, sizeof(best_rel), "%s", l); }
+            if (pend_h <= 160 && pend_h > lo_h) { lo_h = pend_h; snprintf(lo_rel, sizeof(lo_rel), "%s", l); }
+            pend_h = -1;
+        }
+    }
+    sh_resp_free(&r);
+    if (!best_rel[0]) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    char abs[400]; abs_url(v->src, best_rel, abs, sizeof(abs));
+    if (strncmp(abs, "https://", 8)) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    *url = strdup(abs);
+    if (!*url) { snprintf(err, esz, T("Sin memoria.")); return 0; }
+    dlog("vod %s: variante %dp %s", v->id, best_h, abs);
+    (void)lo_h; (void)lo_rel;
     return 1;
 }

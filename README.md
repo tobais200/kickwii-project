@@ -1,5 +1,12 @@
 # kickwii-project
-Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, and read live chat directly from the Wii with a Kick-style interface. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app.
+Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app.
+
+## What's new in v1.2
+
+- **Clips:** on a channel page, open **Clips** to browse that channel's most popular clips (periods: 24 hours, 7 days, 30 days, or all time). The list is paged with + / −. A on a card plays it immediately. Kick plays a clip from the recorded broadcast at 360p (or 160p); a clip that only exists in 1080p is shown greyed out as unplayable ("solo 1080p"). B returns to the clips list.
+- **Channel VODs:** the channel page has a **Videos recientes** row of up to four recent videos (thumbnail, title, duration and how long ago it was published), laid out like TwichWii. A on a card starts that VOD. B returns to the channel page. Playback uses the same 360p/160p path as clips; an unplayable VOD is marked unavailable.
+- **Polls:** while you watch a live stream with the chat column visible, an active Kick poll (when Kick exposes it) is shown at the top of the chat, using at most the upper third of the screen. Up to four options are listed, with a `v 1/5` (or ▼) indicator when there are more; you can scroll. The hint **Tocá A para votar** appears under the overlay. D-Pad selects an option; A opens a QR code so you can finish the vote on kick.com from your phone. The overlay hides itself when the poll ends. Clips and VODs have no chat or poll.
+- **Watching clips or VODs:** + shows a toast ("Los clips no tienen chat." / "Los VODs no tienen chat.") and does not open the chat or poll view. Follow, Subscribe and write-in-chat are hidden and ignored. A toggles the on-screen bar; Left/Right change volume; B goes back.
 
 ## License
 

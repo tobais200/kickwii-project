@@ -27,7 +27,7 @@ static const char *perm_label(const char *scope) { for (int i = 0; i < NPERM; i+
 static int need_scope(const char *title, const char *scope) {
     if (auth_scope(scope)) return 1;
     char t[420];
-    snprintf(t, sizeof(t), T("Tu sesión no tiene el permiso \"%s\" (%s).\n\nEl desarrollador tiene que habilitarlo en la app KickWii de Kick. Después entra a Mi cuenta, Cerrar sesión, y volvé a iniciar sesión para aprobarlo.\n\nNo se hizo ningún cambio."), perm_label(scope), scope);
+    snprintf(t, sizeof(t), T("Tu sesión no tiene el permiso \"%s\" (%s).\n\nEl desarrollador tiene que habilitarlo en la app KickWii de Kick. Después entrá a Mi cuenta, Cerrar sesión, y volvé a iniciar sesión para aprobarlo.\n\nNo se hizo ningún cambio."), perm_label(scope), scope);
     sui_message(title, t);
     return 0;
 }
@@ -63,7 +63,7 @@ void account_screen(void) {
         gfx_clear(C_BG);
         ui_panel(20 + OX, 20, 600, 440, T("Mi cuenta de Kick"));
 #ifdef AUTH_MOCK
-        gfx_text_c(&font_bold, SCR_W / 2, 70, T("SIMULACION LOCAL - CUENTA Y SERVIDORES FALSOS"), C_WARN);
+        gfx_text_c(&font_bold, SCR_W / 2, 70, T("SIMULACIÓN LOCAL - CUENTA Y SERVIDORES FALSOS"), C_WARN);
 #endif
         const kimg_t *im = auth_avatar()[0] ? thumb_get(auth_avatar()) : NULL;
         gfx_circle(44 + OX + 48, 96 + 48, 51, C_ACCENT, 255);

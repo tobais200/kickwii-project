@@ -19,7 +19,7 @@
 #define NMSG 24
 static tchat_t ring[NMSG];static int head,count,mtx_ok;
 static volatile int run,gen;static mutex_t mtx;static lwp_t th=LWP_THREAD_NULL;
-static unsigned long channel_id,room_id;static long last_http;static char status[96];
+static unsigned long channel_id,room_id;static long last_http;static char status[96];static volatile int connected;
 static void clear_messages(void){LWP_MutexLock(mtx);head=count=0;gen++;LWP_MutexUnlock(mtx);}
 #define NEMO 48
 static unsigned long emo_id[NEMO];static char emo_name[NEMO][32];static int emo_n;
@@ -65,23 +65,66 @@ static int public_post(const char *url,const char *body,char *out,int size) {
  if(rc!=CURLE_OK||code!=200){snprintf(status,sizeof(status),"Chat Kick: HTTP %ld / curl %d",code,rc);dlog("chat: pedido de conexion fallo (HTTP %ld, curl %d: %.60s)",code,(int)rc,err);return 0;}return 1;
 }
 static void copy_field(const char *o,const char *key,char *out,int size){const char *v=o?jget(o,key):NULL;out[0]=0;if(v&&!jis_null(v))jstr(v,out,size);}
-/* Quita del chat local un mensaje (id) o todos los de un usuario (who); usado por eventos de Kick y por la moderación desde la Wii. */
+/* Quita del chat local un mensaje (id) o todos los de un usuario (who); lo disparan eventos del servidor (mensaje borrado o ban). */
 void chat_forget(const char*mid,const char*who){if(!mtx_ok)return;if(!mid)mid="";if(!who)who="";if(!mid[0]&&!who[0])return;LWP_MutexLock(mtx);int w=0;for(int k=0;k<count;k++){tchat_t m=ring[(head+k)%NMSG];if((mid[0]&&!strcmp(m.id,mid))||(who[0]&&!m.sys&&!strcasecmp(m.name,who)))continue;ring[(head+w)%NMSG]=m;w++;}count=w;gen++;LWP_MutexUnlock(mtx);}
+/* ---- encuesta activa (v1.2). Kick la manda por el mismo canal del chat (PollUpdateEvent /
+   PollDeleteEvent) y la publica en /api/v2/channels/<slug>/polls. Solo lectura: votar requiere
+   la sesion web de kick.com y la API oficial (OAuth) no tiene un endpoint de voto. */
+static kpoll_t kp;static u64 kp_t;static volatile int kp_gen;static char cslug[48];static volatile int poll_cancel;
+static void poll_clear(void){if(!mtx_ok)return;LWP_MutexLock(mtx);if(kp.active){kp.active=0;kp_gen++;}LWP_MutexUnlock(mtx);}
+static void poll_parse(const char *po){
+ if(!po||jis_null(po)||*jws(po)!='{'){poll_clear();return;}
+ kpoll_t t;memset(&t,0,sizeof(t));copy_field(po,"title",t.title,sizeof(t.title));
+ const char *arr=jget(po,"options"),*e;
+ for(e=arr?jarr_first(arr):NULL;e&&t.n<POLL_MAXC;e=jarr_next(e)){copy_field(e,"label",t.choice[t.n],sizeof(t.choice[0]));const char*v=jget(e,"votes");t.votes[t.n]=v&&!jis_null(v)?(int)jnum(v):0;if(t.votes[t.n]<0)t.votes[t.n]=0;t.total+=t.votes[t.n];t.n++;}
+ const char *rm=jget(po,"remaining");long rem=rm&&!jis_null(rm)?(long)jnum(rm):0;
+ t.remain_ms=rem*1000;t.active=t.n>0&&rem>0;
+ LWP_MutexLock(mtx);kp=t;kp_t=gettime();kp_gen++;LWP_MutexUnlock(mtx);
+}
+int poll_gen(void){return kp_gen;}
+int poll_get(kpoll_t *out){
+#ifdef POLL_DEMO
+    {   /* SOLO para capturas de prueba (nunca en una version publicada): encuesta de ejemplo */
+        static u64 dt0; static const char *const ch[5] = { "Elden Ring", "Minecraft", "GTA VI", "Charlar con el chat", "Fortnite" };
+        static const int vv[5] = { 412, 268, 655, 97, 140 };
+        int i; if (!dt0) dt0 = gettime();
+        memset(out, 0, sizeof(*out));
+        snprintf(out->title, sizeof(out->title), "%s", "\xc2\xbfQu\xc3\xa9 jugamos despu\xc3\xa9s? (demo)");
+        out->n = 5; for (i = 0; i < 5; i++) { snprintf(out->choice[i], sizeof(out->choice[0]), "%s", ch[i]); out->votes[i] = vv[i]; out->total += vv[i]; }
+        long el = (long)ticks_to_millisecs(gettime() - dt0) % 120000;
+        out->remain_ms = 125000 - el; out->active = 1;
+        return 1;
+    }
+#endif
+ if(!mtx_ok){memset(out,0,sizeof(*out));return 0;}
+ LWP_MutexLock(mtx);*out=kp;u64 t=kp_t;LWP_MutexUnlock(mtx);
+ if(out->active){out->remain_ms-=(long)ticks_to_millisecs(gettime()-t);if(out->remain_ms<=0){out->remain_ms=0;out->active=0;}}
+ return out->active;
+}
+static void poll_fetch_rest(void){
+ char url[160];sh_resp_t r;memset(&r,0,sizeof(r));
+ if(!cslug[0])return;
+ snprintf(url,sizeof(url),"https://kick.com/api/v2/channels/%s/polls",cslug);
+ sh_request_bg(url,NULL,&r,&poll_cancel);
+ if(r.res==0&&r.code==200&&r.data&&*jws(r.data)=='{'){const char*d=jget(jws(r.data),"data");const char*po=d&&!jis_null(d)?jget(d,"poll"):NULL;if(!po&&d&&!jis_null(d)&&jget(d,"title"))po=d;if(po)poll_parse(po);}
+ /* 404 {"message":"Poll not found"} = no hay encuesta */
+ sh_resp_free(&r);
+}
 static int process_event(chat_net *n,char *json,int provider,int *subscribed) {
- const char *err=jget(json,"error");if(err&&!jis_null(err)){snprintf(status,sizeof(status),T("Kick rechazo chat publico; reintento con espera"));return -2;}
+ const char *err=jget(json,"error");if(err&&!jis_null(err)){snprintf(status,sizeof(status),T("Kick rechazó chat público; reintento con espera"));connected=0;return -2;}
  if(!strcmp(jws(json),"{}")){cn_send(n,"{}");return 1;}
  char event[128];const char *env=json;
  if(provider==1) {
   const char *connect=jget(json,"connect");
   if(connect){char sub[160];snprintf(sub,sizeof(sub),"{\"id\":2,\"subscribe\":{\"channel\":\"chatrooms.%lu.v2\"}}",room_id);return cn_send(n,sub);}
-  if(jget(json,"subscribe")){*subscribed=1;snprintf(status,sizeof(status),T("Kick WSS: conectado (solo lectura)"));}
+  if(jget(json,"subscribe")){*subscribed=1;connected=1;snprintf(status,sizeof(status),T("Kick WSS: conectado (solo lectura)"));}
   env=jpath(json,"push.pub.data");if(!env)return 1;
  }
  copy_field(env,"event",event,sizeof(event));
- if(!strcmp(event,"pusher:error")){snprintf(status,sizeof(status),T("Kick retiro este servidor Pusher"));return -2;}
+ if(!strcmp(event,"pusher:error")){snprintf(status,sizeof(status),T("Kick retiró este servidor Pusher"));connected=0;return -2;}
  if(!strcmp(event,"pusher:ping"))return cn_send(n,"{\"event\":\"pusher:pong\",\"data\":{}}");
  if(!strcmp(event,"pusher:connection_established")){char sub[200];snprintf(sub,sizeof(sub),"{\"event\":\"pusher:subscribe\",\"data\":{\"auth\":\"\",\"channel\":\"chatrooms.%lu.v2\"}}",room_id);return cn_send(n,sub);}
- if(!strcmp(event,"pusher_internal:subscription_succeeded")){*subscribed=1;snprintf(status,sizeof(status),T("Kick Pusher: conectado"));}
+ if(!strcmp(event,"pusher_internal:subscription_succeeded")){*subscribed=1;connected=1;snprintf(status,sizeof(status),T("Kick Pusher: conectado"));}
  if(strstr(event,"ChatroomClearEvent")){clear_messages();return 1;}
  if(strstr(event,"MessageDeletedEvent")||strstr(event,"UserBannedEvent")){
   const char *dd=jget(env,"data");char dec[4096];if(dd&&*jws(dd)=='"'){jstr(dd,dec,sizeof(dec));dd=dec;}
@@ -89,6 +132,8 @@ static int process_event(chat_net *n,char *json,int provider,int *subscribed) {
   if(!mid[0]&&!who[0]){clear_messages();return 1;}
   chat_forget(mid,who);return 1;
  }
+ if(strstr(event,"PollDeleteEvent")){poll_clear();return 1;}
+ if(strstr(event,"PollUpdateEvent")){const char *pd=jget(env,"data");static char pdec[8192];if(pd&&*jws(pd)=='"'){jstr(pd,pdec,sizeof(pdec));pd=pdec;}if(pd)poll_parse(jget(pd,"poll"));return 1;}
  if(!strstr(event,"ChatMessageEvent"))return 1;
  const char *data=jget(env,"data");if(!data)return 1;
  char decoded[16384];if(*jws(data)=='"'){jstr(data,decoded,sizeof(decoded));data=decoded;}
@@ -116,12 +161,13 @@ void chat_test_stuck(void){test_stuck=1;}
 static void *chat_thread_body(void *unused) {
  (void)unused;chat_net *net=calloc(1,sizeof(*net));char *response=malloc(16384);if(!net||!response){free(net);free(response);return NULL;}
  int failures=0;
+ poll_fetch_rest();
  while(run) {
   char uuid[64],url[768],body[512],token[4096];unsigned long t=(unsigned long)gettime();
   snprintf(uuid,sizeof(uuid),"%08lx-%04x-4%03x-%04x-%08x%04x",t,rand()&65535,rand()&4095,0x8000|(rand()&16383),rand(),rand()&65535);
   snprintf(url,sizeof(url),"https://web.kick.com/api/v1/realtime/channels/%lu/chat/connection",channel_id);
   snprintf(body,sizeof(body),"{\"client\":{\"id\":\"%s\",\"type\":\"web\"},\"capabilities\":{\"accepted_providers\":[{\"provider\":\"centrifugo\"},{\"provider\":\"pusher\"}]}}",uuid);
-  snprintf(status,sizeof(status),T("Conectando chat publico Kick..."));int ok=public_post(url,body,response,16384),provider=0,terminal=0,subscribed=0;
+  snprintf(status,sizeof(status),T("Conectando chat público Kick..."));connected=0;int ok=public_post(url,body,response,16384),provider=0,terminal=0,subscribed=0;
   if(ok){const char *arr=jpath(response,"data.connections"),*c;
    for(c=arr?jarr_first(arr):NULL;c;c=jarr_next(c)) {
     char p[32];copy_field(c,"provider",p,sizeof(p));
@@ -154,7 +200,7 @@ static void *chat_thread_body(void *unused) {
   else if(ok&&allowed)dlog("chat: no se pudo abrir el websocket");
   if(!run)break;
   if(subscribed)failures=0;else if(failures<5)failures++;
-  int wait=terminal?300:(1<<failures);snprintf(status,sizeof(status),T("Chat desconectado; reintento en %d s"),wait);
+  int wait=terminal?300:(1<<failures);snprintf(status,sizeof(status),T("Chat desconectado; reintento en %d s"),wait);connected=0;
   int i;for(i=0;i<wait*10&&run;i++)usleep(100000);
  }
  cn_close(net);free(net);free(response);return NULL;
@@ -227,14 +273,15 @@ static int stop_bounded(lwp_t *t,volatile int *runflag,volatile int *done,lwp_t 
 static int reap(lwp_t *zombie,volatile int *done){if(*zombie==LWP_THREAD_NULL)return 1;if(!*done)return 0;LWP_JoinThread(*zombie,NULL);*zombie=LWP_THREAD_NULL;dlog("chat: el hilo abandonado termino");return 1;}
 static void notices_stop(void){stop_bounded(&nth,&nrun,&nth_done,&nth_zombie,"chat_stop/avisos");}
 static void notices_start(unsigned long b){notices_stop();if(!reap(&nth_zombie,&nth_done))return;const char*r=auth_relay();if(!b||!r||!r[0]||strlen(r)>=sizeof(nrelay))return;snprintf(nrelay,sizeof(nrelay),"%s",r);nb=b;nrun=1;nth_done=0;if(LWP_CreateThread(&nth,notice_thread,NULL,NULL,160*1024,50)<0){nrun=0;nth_done=1;nth=LWP_THREAD_NULL;}}
-void chat_stop(void){pending_start=0;notices_stop();stop_bounded(&th,&run,&th_done,&th_zombie,"chat_stop/chat");guard_where("loop");}
+void chat_stop(void){pending_start=0;poll_cancel=1;connected=0;notices_stop();stop_bounded(&th,&run,&th_done,&th_zombie,"chat_stop/chat");guard_where("loop");}
 /* hilo principal, cada cuadro (chat_get): arranca el chat que quedo esperando a un zombi */
 static void chat_retry_pending(void);
 void chat_start(const kstream_t *s){chat_stop();
- if(!reap(&th_zombie,&th_done)){pending_s=*s;pending_start=1;snprintf(status,sizeof(status),T("Chat: cerrando la conexion anterior..."));return;}if(!mtx_ok){LWP_MutexInit(&mtx,false);mtx_ok=1;}clear_messages();my_badges=0;LWP_MutexLock(mtx);emo_n=0;LWP_MutexUnlock(mtx);snprintf(me,sizeof(me),"%s",auth_login());notices_start(s->broadcaster_user_id);channel_id=s->channel_id;room_id=s->chatroom_id;if(!channel_id||!room_id){snprintf(status,sizeof(status),T("Chatroom no disponible"));return;}run=1;th_done=0;if(LWP_CreateThread(&th,chat_thread,NULL,NULL,192*1024,48)<0){run=0;th_done=1;th=LWP_THREAD_NULL;}}
+ if(!reap(&th_zombie,&th_done)){pending_s=*s;pending_start=1;snprintf(status,sizeof(status),T("Chat: cerrando la conexión anterior..."));connected=0;return;}if(!mtx_ok){LWP_MutexInit(&mtx,false);mtx_ok=1;}clear_messages();poll_clear();poll_cancel=0;snprintf(cslug,sizeof(cslug),"%s",s->slug);my_badges=0;LWP_MutexLock(mtx);emo_n=0;LWP_MutexUnlock(mtx);snprintf(me,sizeof(me),"%s",auth_login());notices_start(s->broadcaster_user_id);channel_id=s->channel_id;room_id=s->chatroom_id;if(!channel_id||!room_id){snprintf(status,sizeof(status),T("Chatroom no disponible"));connected=0;return;}run=1;th_done=0;if(LWP_CreateThread(&th,chat_thread,NULL,NULL,192*1024,48)<0){run=0;th_done=1;th=LWP_THREAD_NULL;}}
 static void chat_retry_pending(void){if(pending_start&&th_done&&th==LWP_THREAD_NULL){kstream_t s=pending_s;pending_start=0;chat_start(&s);}}
 int chat_gen(void){return gen;}
 const char *chat_status(void){return status;}
+int chat_connected(void){return connected;}
 int chat_get(tchat_t *out,int max){chat_retry_pending();if(!mtx_ok)return 0;LWP_MutexLock(mtx);int i,n=count<max?count:max;for(i=0;i<n;i++)out[i]=ring[(head+count-n+i)%NMSG];LWP_MutexUnlock(mtx);return n;}
 
 void chat_local_echo(const char*name,const char*text){if(mtx_ok)push_full(name,text,"#53FC18",NULL,0,my_badges,1,0);}

@@ -199,10 +199,10 @@ static int tokens(const char *json,int is_refresh){
  char nt[TOKEN_MAX],nr[TOKEN_MAX];field(json,"access_token",nt,sizeof(nt));field(json,"refresh_token",nr,sizeof(nr));long life=numeric_field(json,"expires_in");
  /* al renovar, si el proveedor no repite refresh_token/scope se conservan los anteriores. */
  if(is_refresh&&!nr[0]&&refresh[0])snprintf(nr,sizeof(nr),"%s",refresh);int keep_scope=is_refresh&&!jget(json,"scope");
- if(!safe_value(nt,sizeof(nt))||!safe_value(nr,sizeof(nr))||life<30||life>31536000){snprintf(info,sizeof(info),T("Respuesta OAuth incompleta; inicia sesion otra vez"));return 0;}
- if(!keep_scope&&!scopes_ok(json,"scope")){snprintf(info,sizeof(info),T("Faltan permisos de chat; vuelve a autorizar"));return 0;}
+ if(!safe_value(nt,sizeof(nt))||!safe_value(nr,sizeof(nr))||life<30||life>31536000){snprintf(info,sizeof(info),T("Respuesta OAuth incompleta; iniciá sesión otra vez"));return 0;}
+ if(!keep_scope&&!scopes_ok(json,"scope")){snprintf(info,sizeof(info),T("Faltan permisos de chat; volvé a autorizar"));return 0;}
  if(!keep_scope)scope_capture(json);snprintf(token,sizeof(token),"%s",nt);snprintf(refresh,sizeof(refresh),"%s",nr);expires=sh_clock_now()+life;ready=0;checked=retry_after=0;
- memset(nt,0,sizeof(nt));memset(nr,0,sizeof(nr));int saved=persist_tokens();storage_failed=!saved;snprintf(info,sizeof(info),saved?T("Token recibido; verificando cuenta..."):T("Token recibido. ERROR al guardar SD: sesion solo temporal"));return 1;
+ memset(nt,0,sizeof(nt));memset(nr,0,sizeof(nr));int saved=persist_tokens();storage_failed=!saved;snprintf(info,sizeof(info),saved?T("Token recibido; verificando cuenta..."):T("Token recibido. ERROR al guardar SD: sesión solo temporal"));return 1;
 }
 static int renew(void){char b[8192]="";reply*r=calloc(1,sizeof(*r));if(!r)return 0;if(!refresh[0]){free(r);return 0;}
  int ok=pair(b,sizeof(b),"refresh_token",refresh);
@@ -212,7 +212,7 @@ static int renew(void){char b[8192]="";reply*r=calloc(1,sizeof(*r));if(!r)return
  const char*url=kick_endpoint("refresh");
 #endif
  long c=ok?request(url,b,0,r):0;memset(b,0,sizeof(b));ok=c==200&&tokens(r->data,1);
- if(c==400||c==401){auth_logout();snprintf(info,sizeof(info),T("Sesion vencida/revocada: autoriza otra vez"));}else if(!ok)snprintf(info,sizeof(info),T("No se pudo renovar OAuth (HTTP %ld)"),c);memset(r,0,sizeof(*r));free(r);return ok;
+ if(c==400||c==401){auth_logout();snprintf(info,sizeof(info),T("Sesión vencida/revocada: autorizá otra vez"));}else if(!ok)snprintf(info,sizeof(info),T("No se pudo renovar OAuth (HTTP %ld)"),c);memset(r,0,sizeof(*r));free(r);return ok;
 }
 int auth_refresh_now(void){if(!auth_has_session())return 0;ready=0;checked=retry_after=0;return renew()&&auth_ensure();}
 int auth_due(void){return token[0]&&sh_clock_now()>=retry_after&&(!checked||sh_clock_now()-checked>=3500||sh_clock_now()>=expires-90);}
@@ -229,7 +229,7 @@ again:
  #else
  const char *validate="https://id.twitch.tv/oauth2/validate";
  #endif
- c=request(validate,NULL,2,r);char gotid[129];field(r->data,"client_id",gotid,sizeof(gotid));if(c==401){/* el reloj de la Wii (hora local) puede hacer creer que el token sigue vigente: renovar antes de borrar. */if(!renewed&&refresh[0]){renewed=1;if(renew())goto again;free(r);if(token[0])retry_after=sh_clock_now()+15;return 0;}auth_logout();snprintf(info,sizeof(info),T("Twitch revoco la sesion. Vuelve a autorizar."));free(r);return 0;}
+ c=request(validate,NULL,2,r);char gotid[129];field(r->data,"client_id",gotid,sizeof(gotid));if(c==401){/* el reloj de la Wii (hora local) puede hacer creer que el token sigue vigente: renovar antes de borrar. */if(!renewed&&refresh[0]){renewed=1;if(renew())goto again;free(r);if(token[0])retry_after=sh_clock_now()+15;return 0;}auth_logout();snprintf(info,sizeof(info),T("Twitch revocó la sesión. Volvé a autorizar."));free(r);return 0;}
  if(c!=200||strcmp(gotid,cid)||!scopes_ok(r->data,"scopes")){snprintf(info,sizeof(info),"No se pudo validar cliente/permisos Twitch (HTTP %ld)",c);free(r);return 0;}
  follow_scope=has_scope(r->data,"scopes","user:read:follows");
  long remaining=(long)jnum(jget(r->data,"expires_in"));if(remaining<=0){free(r);return 0;}expires=sh_clock_now()+remaining;
@@ -241,11 +241,11 @@ again:
 #else
  field(u,"name",name,sizeof(name));user_num=(unsigned long)numeric_field(u?u:"{}","user_id");field(u,"profile_picture",avatar_url,sizeof(avatar_url));if(strncmp(avatar_url,"https://",8)||strpbrk(avatar_url," \"<>"))avatar_url[0]=0;
 #endif
- if(c==0){if(saved_login[0])snprintf(name,sizeof(name),"%s",saved_login);retry_after=sh_clock_now()+15;snprintf(info,sizeof(info),T("Sesion guardada; esperando red para verificar"));free(r);return 0;}
+ if(c==0){if(saved_login[0])snprintf(name,sizeof(name),"%s",saved_login);retry_after=sh_clock_now()+15;snprintf(info,sizeof(info),T("Sesión guardada; esperando red para verificar"));free(r);return 0;}
  if(c!=200||!auth_message_valid(name)){name[0]=0;if(saved_login[0])snprintf(name,sizeof(name),"%s",saved_login);snprintf(info,sizeof(info),T("No se pudo identificar la cuenta (HTTP %ld)"),c);free(r);return 0;}
  ready=1;retry_after=0;checked=sh_clock_now();if(strcmp(saved_login,name)&&!persist_tokens())storage_failed=1;snprintf(info,sizeof(info),storage_failed?T("Cuenta %s: ERROR SD, tokens solo en RAM"):T("Sesión: %s"),name);free(r);return 1;
 }
-int auth_begin(void){config();if(!auth_configured()){snprintf(info,sizeof(info),T("Version sin configurar por el desarrollador"));return 0;}auth_logout();char b[1024]="";reply*r=calloc(1,sizeof(*r));if(!r)return 0;
+int auth_begin(void){config();if(!auth_configured()){snprintf(info,sizeof(info),T("Versión sin configurar por el desarrollador"));return 0;}auth_logout();char b[1024]="";reply*r=calloc(1,sizeof(*r));if(!r)return 0;
 #ifdef WII_TWITCH_AUTH
  pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"scopes",SCOPES);
 #ifdef AUTH_MOCK
@@ -267,10 +267,10 @@ int auth_begin(void){config();if(!auth_configured()){snprintf(info,sizeof(info),
 #ifdef WII_TWITCH_AUTH
  if(ok){char*e=curl_easy_escape(NULL,ucode,0);if(e){snprintf(link,sizeof(link),"https://www.twitch.tv/activate?public=true&device-code=%s",e);curl_free(e);}else ok=0;}
 #endif
- memset(r,0,sizeof(*r));free(r);if(!ok){device[0]=ucode[0]=link[0]=0;snprintf(info,sizeof(info),T("No se pudo obtener QR (HTTP %ld). Revisa red/configuracion del desarrollador"),c);return 0;}
- flow_arm((unsigned)life);poll_at_ms=flow_millis()+(unsigned)interval*1000;snprintf(info,sizeof(info),T("Escanea y autoriza con TU cuenta; esperando..."));return 1;
+ memset(r,0,sizeof(*r));free(r);if(!ok){device[0]=ucode[0]=link[0]=0;snprintf(info,sizeof(info),T("No se pudo obtener QR (HTTP %ld). Revisá red/configuración del desarrollador"),c);return 0;}
+ flow_arm((unsigned)life);poll_at_ms=flow_millis()+(unsigned)interval*1000;snprintf(info,sizeof(info),T("Escaneá y autorizá con TU cuenta; esperando..."));return 1;
 }
-int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Codigo vencido: pulsa Nuevo QR"));return -1;}if(flow_millis()<poll_at_ms)return 0;poll_at_ms=flow_millis()+(unsigned)interval*1000;
+int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Código vencido: pulsá Nuevo QR"));return -1;}if(flow_millis()<poll_at_ms)return 0;poll_at_ms=flow_millis()+(unsigned)interval*1000;
  char b[2048]="";pair(b,sizeof(b),"device_code",device);
 #ifdef WII_TWITCH_AUTH
  pair(b,sizeof(b),"client_id",cid);pair(b,sizeof(b),"grant_type","urn:ietf:params:oauth:grant-type:device_code");pair(b,sizeof(b),"scopes",SCOPES);const char*url=TOKEN_URL;
@@ -281,10 +281,10 @@ int auth_poll(void){if(!device[0])return 0;if(flow_expired()){device[0]=link[0]=
  if(c==200){int ok=tokens(r->data,0);device[0]=link[0]=ucode[0]=0;flow_active=0;memset(r,0,sizeof(*r));free(r);return ok&&auth_ensure()?1:-1;}
  if(!strcmp(msg,"authorization_pending")||!strcmp(error,"authorization_pending")){free(r);return 0;}
  if(!strcmp(msg,"slow_down")||!strcmp(error,"slow_down")){interval+=5;poll_at_ms=flow_millis()+(unsigned)interval*1000;free(r);return 0;}
- if(c==0||c>=500||c==429){poll_at_ms=flow_millis()+15000;snprintf(info,sizeof(info),T("Esperando red/relay; no se reenvia ningun mensaje"));free(r);return 0;}
- device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Autorizacion denegada/vencida (HTTP %ld). Nuevo QR."),c);free(r);return -1;
+ if(c==0||c>=500||c==429){poll_at_ms=flow_millis()+15000;snprintf(info,sizeof(info),T("Esperando red/relay; no se reenvía ningún mensaje"));free(r);return 0;}
+ device[0]=link[0]=ucode[0]=0;flow_active=0;snprintf(info,sizeof(info),T("Autorización denegada/vencida (HTTP %ld). Nuevo QR."),c);free(r);return -1;
 }
-int auth_import_callback(const char*u){(void)u;snprintf(info,sizeof(info),T("Esta version usa QR publico; no importa PKCE/codigos manuales"));return 0;}
+int auth_import_callback(const char*u){(void)u;snprintf(info,sizeof(info),T("Esta versión usa QR público; no importa PKCE/códigos manuales"));return 0;}
 int auth_import_file(void){return auth_import_callback(NULL);}
 void auth_init(void){saved_login[0]=0;follow_scope=0;user_id[0]=0;scope_have[0]=avatar_url[0]=0;user_num=0;flow_active=0;poll_at_ms=0;ready=0;token[0]=refresh[0]=name[0]=device[0]=link[0]=ucode[0]=0;expires=checked=pending_until=next_poll=retry_after=last_send=0;storage_failed=0;config();
  /* Old PKCE state is not valid for public relay login. Do not read old RTCs. */
@@ -296,17 +296,17 @@ void auth_init(void){saved_login[0]=0;follow_scope=0;user_id[0]=0;scope_have[0]=
  int match=auth_configured()&&!strcmp(relay,issuer)&&!strcmp(cid,stored);
 #endif
  if(!match){token[0]=refresh[0]=0;expires=0;scope_have[0]=0;name[0]=avatar_url[0]=0;user_num=0;}if(!token[0])name[0]=0;snprintf(saved_login,sizeof(saved_login),"%s",name);memset(b,0,sizeof(b));}
- snprintf(info,sizeof(info),!auth_configured()?T("Version sin configurar por el desarrollador"):token[0]?T("Sesión guardada; verificando en red..."):T("Abrí Iniciar sesión: escaneá el QR y autorizá"));
+ snprintf(info,sizeof(info),!auth_configured()?T("Versión sin configurar por el desarrollador"):token[0]?T("Sesión guardada; verificando en red..."):T("Abrí Iniciar sesión: escaneá el QR y autorizá"));
 }
 int auth_irc_snapshot(char *out,int ts,char *who,int ns){if(!ready||!token[0]||!name[0]||strlen(token)>=(size_t)ts)return 0;for(const char*p=name;*p;p++)if(!isalnum((unsigned char)*p)&&*p!='_')return 0;snprintf(out,ts,"%s",token);snprintf(who,ns,"%s",name);return 1;}
 /* Conservative 350-byte limit also keeps a complete IRC line under 512 bytes. */
 int auth_message_valid(const char *text){if(!text)return 0;size_t n=strlen(text);if(!n||n>MSG_MAX)return 0;int nonspace=0;for(size_t i=0;i<n;){unsigned char c=text[i];if(c<32||c==127)return 0;if(c!=' ')nonspace=1;if(c<128){i++;continue;}int k=c>=0xc2&&c<=0xdf?2:c>=0xe0&&c<=0xef?3:c>=0xf0&&c<=0xf4?4:0;if(!k||i+k>n)return 0;unsigned cp=c&((1<<(7-k))-1);for(int j=1;j<k;j++){unsigned char d=text[i+j];if((d&0xc0)!=0x80)return 0;cp=(cp<<6)|(d&63);}if((k==3&&cp<0x800)||(k==4&&cp<0x10000)||(cp>=0xd800&&cp<=0xdfff)||cp>0x10ffff)return 0;i+=k;}return nonspace;}
 /* JSON string escape: comillas, barra y controles; el texto ya fue validado como UTF-8. */
 int auth_json_escape(const char*in,char*out,size_t cap){size_t j=0;for(size_t i=0;in&&in[i];i++){unsigned char c=in[i];char tmp[8];const char*add=tmp;if(c=='"'||c=='\\'){tmp[0]='\\';tmp[1]=c;tmp[2]=0;}else if(c<32){snprintf(tmp,sizeof(tmp),"\\u%04x",c);}else{tmp[0]=c;tmp[1]=0;}size_t k=strlen(add);if(j+k+1>cap)return 0;memcpy(out+j,add,k);j+=k;}out[j]=0;return 1;}
-static int uuidish(const char*s){size_t n=s?strlen(s):0;if(n<8||n>64)return 0;for(size_t i=0;i<n;i++)if(!isxdigit((unsigned char)s[i])&&s[i]!='-')return 0;return 1;}
-int auth_kick_send_reply(unsigned long broadcaster,const char *text,const char*reply_to){
+
+int auth_kick_send(unsigned long broadcaster,const char *text){
 #ifdef WII_TWITCH_AUTH
- (void)broadcaster;(void)text;(void)reply_to;return 0;
+ (void)broadcaster;(void)text;return 0;
 #else
  #ifndef SEND_DRYRUN
  if(!ready||!broadcaster||!auth_message_valid(text)){snprintf(info,sizeof(info),!ready?T("Primero iniciá sesión"):T("Mensaje vacío o demasiado largo"));return 0;}
@@ -314,15 +314,14 @@ int auth_kick_send_reply(unsigned long broadcaster,const char *text,const char*r
  if(!auth_scope("chat:write")){snprintf(info,sizeof(info),T("Tu sesión no tiene permiso para escribir. Cerrá sesión y volvé a entrar."));return 0;}
  if(last_send&&sh_clock_now()-last_send<2){snprintf(info,sizeof(info),T("Esperá dos segundos entre mensajes"));return 0;}last_send=sh_clock_now();
  char escaped[MSG_MAX*6+8],body[MSG_MAX*6+256];if(!auth_json_escape(text,escaped,sizeof(escaped)))return 0;
- if(reply_to&&reply_to[0]&&uuidish(reply_to))snprintf(body,sizeof(body),"{\"broadcaster_user_id\":%lu,\"content\":\"%s\",\"type\":\"user\",\"reply_to_message_id\":\"%s\"}",broadcaster,escaped,reply_to);
- else snprintf(body,sizeof(body),"{\"broadcaster_user_id\":%lu,\"content\":\"%s\",\"type\":\"user\"}",broadcaster,escaped);
+ snprintf(body,sizeof(body),"{\"broadcaster_user_id\":%lu,\"content\":\"%s\",\"type\":\"user\"}",broadcaster,escaped);
  #ifdef SEND_DRYRUN
  {FILE*f=fopen("sd:/kickwii-test/dryrun-payload.txt","a");if(f){fprintf(f,"POST %s/v1/chat\n%s\n",API_BASE,body);fclose(f);}
   snprintf(info,sizeof(info),"PRUEBA: no enviado; payload guardado en la SD");return 1;}
  #endif
  reply*r=calloc(1,sizeof(*r));if(!r)return 0;long code=request_m("POST",API_BASE "/v1/chat",body,1,1,r);
  const char*sent=jpath(r->data,"data.is_sent");int ok=code==200&&sent&&!strncmp(jws(sent),"true",4);
- if(code==401){/* renovar (sin reenviar); solo un refresh rechazado borra la sesion. */if(auth_refresh_now())snprintf(info,sizeof(info),T("Sesión renovada: volvé a enviar el mensaje (no se reenvió)."));else if(!token[0])snprintf(info,sizeof(info),T("Sesion rechazada: autoriza de nuevo. No se reenvio."));else snprintf(info,sizeof(info),T("Kick rechazó el envío (401) y no se pudo renovar ahora. No se reenvió."));}
+ if(code==401){/* renovar (sin reenviar); solo un refresh rechazado borra la sesion. */if(auth_refresh_now())snprintf(info,sizeof(info),T("Sesión renovada: volvé a enviar el mensaje (no se reenvió)."));else if(!token[0])snprintf(info,sizeof(info),T("Sesión rechazada: autorizá de nuevo. No se reenvió."));else snprintf(info,sizeof(info),T("Kick rechazó el envío (401) y no se pudo renovar ahora. No se reenvió."));}
  else if(ok)snprintf(info,sizeof(info),T("Mensaje aceptado por Kick"));
  else if(code==403)snprintf(info,sizeof(info),T("Kick no te deja escribir en este chat (HTTP 403: baneado, solo seguidores/subs o modo lento)."));
  else if(code==429)snprintf(info,sizeof(info),T("Kick limitó la frecuencia (HTTP 429). Esperá un momento."));
@@ -330,7 +329,6 @@ int auth_kick_send_reply(unsigned long broadcaster,const char *text,const char*r
  free(r);return ok;
 #endif
 }
-int auth_kick_send(unsigned long broadcaster,const char *text){return auth_kick_send_reply(broadcaster,text,NULL);}
 /* Llamada autenticada a la API publica oficial. path empieza con "/v1/" o "/v2/".
  * Devuelve el HTTP (0 = red), -1 sin sesion. 401 cierra la sesion. */
 long auth_api(const char*method,const char*path,const char*json,char*out,size_t cap){
@@ -344,7 +342,7 @@ long auth_api(const char*method,const char*path,const char*json,char*out,size_t 
  /* 401 -> renovar una vez y repetir; si sigue en 401 con token nuevo no se borra la sesion. */
  if(code==401&&auth_refresh_now())code=request_m(method,url,json,1,1,r);
  if(out&&cap){size_t n=r->n<cap-1?r->n:cap-1;memcpy(out,r->data,n);out[n]=0;}
- if(code==401)snprintf(info,sizeof(info),token[0]?T("Kick rechazó el pedido (401)."):T("Kick rechazo la sesión (401). Iniciá sesión otra vez."));
+ if(code==401)snprintf(info,sizeof(info),token[0]?T("Kick rechazó el pedido (401)."):T("Kick rechazó la sesión (401). Iniciá sesión otra vez."));
  memset(r,0,sizeof(*r));free(r);return code;
 #endif
 }
