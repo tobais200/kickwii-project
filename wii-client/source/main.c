@@ -1073,7 +1073,7 @@ static void draw_channel(void) {
         if (!vd->playable) {
             gfx_rect_a(ox, oy, VTW, VTH, 0x000000, 150);
             const char *nb = T("no disponible"); int nw = gfx_text_w(&font_small, nb) + 10;
-            if (nw + 8 < VTW) { gfx_rrect(ox + VTW - nw - 4, oy + 4, nw, 17, 3, C_WARN, 230); gfx_text(&font_small, ox + VTW - nw + 1, oy + 5, nb, C_DARK); }
+            if (nw + 8 < VTW) { int bx = ox + (VTW - nw) / 2, by = oy + VTH / 2 - 8; gfx_rrect(bx, by, nw, 17, 3, C_WARN, 230); gfx_text(&font_small, bx + 5, by + 1, nb, C_DARK); }
         }
         char d[24]; fmt_dur(vd->duration, d, sizeof(d));
         int dw = gfx_text_w(&font_small, d) + 8;
@@ -1357,7 +1357,7 @@ static void anim_strain_update(void) {
     if (playing && !was_play) play_since = now;   /* acaba de entrar en TP_PLAYING (o volvio de un buffer) */
     was_play = playing;
     int warming = playing && play_since && ticks_to_millisecs(now - play_since) < 3000;
-    int overlay = ui_overlay_open();
+    int overlay = ui_overlay_open() || ui_overlay_recent(3000);   /* + 3 s de gracia: los descartes al volver de un QR no cuentan */
     /* primera vez, reinicio de contadores, overlay (QR, etc.) o ventana vieja (volvimos del overlay) */
     if (overlay || warming || !playing || !t0 || d < d0 || f < f0 || ticks_to_millisecs(now - t0) > 4000) {
         t0 = now; d0 = d; f0 = f;
