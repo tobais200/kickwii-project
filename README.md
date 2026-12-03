@@ -1,6 +1,17 @@
 # kickwii-project
 Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app.
 
+## What's new in v1.3
+
+Performance and stability release, plus a fix for channel VODs.
+
+- **Channel VODs work again:** Kick stopped returning a playable `source` in `api/v2/channels/<slug>/videos`. KickWii now lists VODs from `web.kick.com/api/v1/channels/<id>/videos` and asks `web.kick.com/api/v1/stream/<id>/playback` for the HLS master (360p, or 160p). VODs that still have no playable URL are shown **greyed out** with a "no disponible" badge (the badge no longer overlaps the duration in 4:3); pressing A on one shows "Este VOD no se puede reproducir." and nothing breaks.
+- **Smoother video (30 fps first):** the player reads each variant's `FRAME-RATE` and prefers 30 fps over 60 fps at the same height (360p30 beats 360p60). In companion **proxy** mode the server also offers a 160p fallback (`variants=1`, backward compatible), and the direct-mode master can be requested with `master=1`.
+- **Lighter decoding:** the H.264 deblocking (loop) filter is skipped from 240p up (360p/270p) and restored on 160p.
+- **Chat:** alerts run at a lower thread priority; polls/alerts pause while the chat column is hidden; animated emotes freeze while the video is struggling (not during the first seconds or right after closing a QR) and resume when it recovers.
+- **Companion server (optional):** transcoder now outputs Baseline profile, level 3.0, no B-frames; `ffmpeg` children are cleaned up on SIGTERM as well as Ctrl+C; a single `Cache-Control` header; the playback-variant cache is now keyed by channel *and* height.
+- Version 1.3 in `meta.xml` and the on-screen version.
+
 ## What's new in v1.2
 
 - **Clips:** on a channel page, open **Clips** to browse that channel's most popular clips (periods: 24 hours, 7 days, 30 days, or all time). The list is paged with + / −. A on a card plays it immediately. Kick plays a clip from the recorded broadcast at 360p (or 160p); a clip that only exists in 1080p is shown greyed out as unplayable ("solo 1080p"). B returns to the clips list.
