@@ -1070,12 +1070,17 @@ static void draw_channel(void) {
         const kimg_t *im = thumb_get(vd->thumb);
         if (im) gfx_blit_scaled(im->px, im->w, im->h, ox, oy, VTW, VTH);
         else { gfx_vgrad(ox, oy, VTW, VTH, gfx_mix(C_ACCENT, C_BG, 160), C_BG); gfx_icon(IC_PLAY, ox + VTW / 2, oy + VTH / 2, 18, C_DIM); }
+        if (!vd->playable) {
+            gfx_rect_a(ox, oy, VTW, VTH, 0x000000, 150);
+            const char *nb = T("no disponible"); int nw = gfx_text_w(&font_small, nb) + 10;
+            if (nw + 8 < VTW) { gfx_rrect(ox + VTW - nw - 4, oy + 4, nw, 17, 3, C_WARN, 230); gfx_text(&font_small, ox + VTW - nw + 1, oy + 5, nb, C_DARK); }
+        }
         char d[24]; fmt_dur(vd->duration, d, sizeof(d));
         int dw = gfx_text_w(&font_small, d) + 8;
         gfx_rrect(ox + 4, oy + 4, dw, 17, 3, 0x000000, 180); gfx_text(&font_small, ox + 8, oy + 5, d, 0xFFFFFF);
         char ag[32]; fmt_ago(vd->created, ag, sizeof(ag));
         if (ag[0]) { int aw = gfx_text_w(&font_small, ag) + 8; gfx_rrect(ox + 4, oy + VTH - 21, aw, 17, 3, 0x000000, 180); gfx_text(&font_small, ox + 8, oy + VTH - 20, ag, 0xFFFFFF); }
-        gfx_text_fit(&font_small, x, yy + VTH + 3, vd->title, foc || hov ? C_ACCENT : C_TEXT, VTW + 4);
+        gfx_text_fit(&font_small, x, yy + VTH + 3, vd->title, foc || hov ? C_ACCENT : (vd->playable ? C_TEXT : C_FAINT), VTW + 4);
         if (ui_click(x, yy - 6, VTW + 6, VTH + 26)) { c_act = 5; c_arg = k; }
       }
     }
@@ -1345,13 +1350,22 @@ static const tv_pic_t *fs_last_pic = NULL;
 /* v1.3: si el video sufre (muchos descartes o pocos cuadros por segundo) los emotes animados del
    chat se congelan en su primer cuadro; vuelven a moverse tras 6 s tranquilos. Ventanas de 2 s. */
 static void anim_strain_update(void) {
-    static u64 t0 = 0, calm_t = 0; static int d0 = 0, f0 = 0;
+    static u64 t0 = 0, calm_t = 0, play_since = 0; static int d0 = 0, f0 = 0, was_play = 0;
     u64 now = gettime();
     int d = tp_dropped(), f = tp_frames();
-    if (!t0 || d < d0 || f < f0) { t0 = now; d0 = d; f0 = f; return; }   /* primera vez o tp_stop reinicio los contadores */
+    int playing = tp_state() == TP_PLAYING && tp_has_video();
+    if (playing && !was_play) play_since = now;   /* acaba de entrar en TP_PLAYING (o volvio de un buffer) */
+    was_play = playing;
+    int warming = playing && play_since && ticks_to_millisecs(now - play_since) < 3000;
+    int overlay = ui_overlay_open();
+    /* primera vez, reinicio de contadores, overlay (QR, etc.) o ventana vieja (volvimos del overlay) */
+    if (overlay || warming || !playing || !t0 || d < d0 || f < f0 || ticks_to_millisecs(now - t0) > 4000) {
+        t0 = now; d0 = d; f0 = f;
+        if (warming && chat_anim_frozen()) chat_anim_freeze(0);
+        return;
+    }
     if (ticks_to_millisecs(now - t0) < 2000) return;
     int dd = d - d0, ff = f - f0; double fps = tp_fps();
-    int playing = tp_state() == TP_PLAYING && tp_has_video();
     int strained = playing && ((dd >= 6 && dd * 100 > ff * 15) || (ff > 0 && fps > 0.5 && fps < 12.0));
     t0 = now; d0 = d; f0 = f;
     if (strained) {
@@ -1401,7 +1415,8 @@ static int watch_frame(int input) {
                     int x = 12 + k * 108; const kimg_t *im = thumb_get(vods.v[k].thumb);
                     if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, sy, 100, sh, 3);
                     else gfx_rect(x, sy, 100, sh, C_PANEL);
-                    if (!compact && sy + sh + title_h <= legend_y) gfx_text_fit(&font_small, x, sy + sh + 3, vods.v[k].title, C_DIM, 102);
+                    if (!vods.v[k].playable) gfx_rect_a(x, sy, 100, sh, 0x000000, 150);
+                    if (!compact && sy + sh + title_h <= legend_y) gfx_text_fit(&font_small, x, sy + sh + 3, vods.v[k].title, vods.v[k].playable ? C_DIM : C_FAINT, 102);
                   }
                 }
                 gfx_text_fit(&font_small, 12, SCR_H - 16,

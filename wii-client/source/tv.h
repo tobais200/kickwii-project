@@ -82,6 +82,9 @@ void ui_toast(const char *msg);
 void qr_draw(const char *url);          /* mismo renderer que el login QR */
 void ui_draw_toast(int ybottom);
 int  ui_toast_visible(void);
+void ui_overlay_enter(void);  /* pantalla modal (QR, login, voto): el video sigue atras */
+void ui_overlay_leave(void);
+int  ui_overlay_open(void);
 void ui_logo(int x, int y, int s);
 void ui_busy_tick(void);
 /* intro.c: pantalla de arranque + musica */
@@ -202,10 +205,10 @@ int  kw_clips(const char *slug, int period, kcliplist_t *l, char *err, int esz);
 /* arma en *pl (malloc) una lista HLS con los segmentos 360p del VOD; dur = segundos del clip */
 int  kw_clip_playlist(const char *slug, const kclip_t *c, char **pl, char *err, int esz);
 
-/* ---- VODs (emisiones pasadas) del canal: api/v2/channels/<slug>/videos ---- */
+/* ---- VODs (emisiones pasadas) del canal: api/v2 + web.kick.com/api/v1 ---- */
 #define KVOD_MAX 24
 typedef struct {
-    char id[24], title[160], created[32], thumb[256], src[300];
+    char id[40], title[160], created[32], thumb[768], src[300];
     int  duration, views, mature, playable;
 } kvod_t;
 typedef struct { kvod_t v[KVOD_MAX]; int n, hidden; char slug[48]; } kvodlist_t;

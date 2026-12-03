@@ -582,6 +582,76 @@ static struct {
     char src[KV_MAX][300];
     kvod_t vod[KV_MAX];
 } kvods;
+/* Kick 2026: v2 deja source vacio y el master antiguo responde 500.
+   La lista jugable y el playback estan en web.kick.com/api/v1:
+   GET /channels/<id>/videos  y  POST /stream/<ulid>/playback -> playback_url.vod */
+static const char *const k_web_hdr[] = { "Origin: https://kick.com", "Referer: https://kick.com/", NULL };
+static const char *const k_play_hdr[] = {
+    "Content-Type: application/json", "Origin: https://kick.com", "Referer: https://kick.com/", NULL
+};
+static const char k_play_body[] =
+    "{\"video_player\":{\"player\":{}},\"video_session\":{},\"user_session\":{\"non_personalised_ads\":true}}";
+
+static unsigned long vod_channel_id(const char *slug) {
+    char url[200], e2[8]; sh_resp_t r;
+    snprintf(url, sizeof(url), "https://kick.com/api/v2/channels/%s", slug);
+    if (!kget(url, &r, e2, sizeof(e2))) { sh_resp_free(&r); return 0; }
+    unsigned long id = (unsigned long)jnum(jget(jws(r.data), "id"));
+    sh_resp_free(&r);
+    return id;
+}
+static int fill_vods_v1(unsigned long chan_id) {
+    char url[240]; sh_resp_t r; const char *e;
+    if (!chan_id) return 0;
+    snprintf(url, sizeof(url), "https://web.kick.com/api/v1/channels/%lu/videos", chan_id);
+    sh_request("GET", url, k_web_hdr, NULL, NULL, &r);
+    if (!sh_ok(&r) || !r.data) { sh_resp_free(&r); return 0; }
+    const char *d = jws(r.data), *arr = jget(d, "data");
+    int n = 0, hidden = 0;
+    kvod_t tmp[KV_MAX];
+    memset(tmp, 0, sizeof(tmp));
+    for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+        if (is_true(jget(e, "is_live"))) continue;
+        int mature = is_true(jget(e, "is_mature"));
+        if (mature && !k_show_mature) { hidden++; continue; }
+        if (n >= KV_MAX) continue;
+        kvod_t *o = &tmp[n];
+        jcopy(e, "id", o->id, sizeof(o->id));
+        jcopy(e, "title", o->title, sizeof(o->title));
+        jcopy(e, "start_time", o->created, sizeof(o->created));
+        if (!o->created[0]) jcopy(e, "end_time", o->created, sizeof(o->created));
+        jcopy(jget(e, "thumbnail"), "src", o->thumb, sizeof(o->thumb));
+        if (o->thumb[0] && strncmp(o->thumb, "https://", 8)) o->thumb[0] = 0;
+        { long long dur = jnum(jget(e, "duration")); if (dur > 100000) dur /= 1000; if (dur < 0) dur = 0; o->duration = (int)dur; }
+        { const char *vv = jget(e, "viewer_count"); if (!vv) vv = jget(e, "views"); o->views = vv ? (int)jnum(vv) : 0; }
+        o->mature = mature;
+        { char st[24] = ""; jcopy(e, "status", st, sizeof(st));
+          o->playable = o->id[0] && !strcmp(st, "public"); }
+        if (!o->id[0] && !o->title[0]) continue;
+        n++;
+    }
+    sh_resp_free(&r);
+    if (!n && !hidden) return 0;
+    memcpy(kvods.vod, tmp, sizeof(tmp[0]) * n);
+    kvods.vn = n;
+    kvods.hidden = hidden;
+    return 1;
+}
+static int vod_playback_master(const char *id, char **out, char *err, int esz) {
+    char url[220], buf[4096] = ""; sh_resp_t r;
+    *out = NULL;
+    if (!id || !id[0]) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    snprintf(url, sizeof(url), "https://web.kick.com/api/v1/stream/%s/playback", id);
+    sh_request("POST", url, k_play_hdr, k_play_body, NULL, &r);
+    if (!sh_ok(&r) || !r.data) { sh_resp_free(&r); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    { const char *v = jpath(r.data, "playback_url.vod"); if (v) jstr(v, buf, sizeof(buf)); }
+    sh_resp_free(&r);
+    if (strncmp(buf, "https://", 8)) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    *out = strdup(buf);
+    if (!*out) { snprintf(err, esz, T("Sin memoria.")); return 0; }
+    return 1;
+}
+
 static int load_vods(const char *slug, char *err, int esz) {
     char url[200]; sh_resp_t r; const char *e;
     snprintf(url, sizeof(url), "https://kick.com/api/v2/channels/%s/videos", slug);
@@ -626,7 +696,16 @@ static int load_vods(const char *slug, char *err, int esz) {
         if (!o->id[0] && !o->title[0] && !o->src[0]) continue;
         kvods.vn++;
     }
-    sh_resp_free(&r);
+    { unsigned long cid = 0; const char *e2;
+      for (e2 = *d == '[' ? jarr_first(d) : NULL; e2 && !cid; e2 = jarr_next(e2))
+          cid = (unsigned long)jnum(jget(e2, "channel_id"));
+      sh_resp_free(&r);
+      if (!cid) cid = vod_channel_id(slug);
+      if (cid && fill_vods_v1(cid))
+          dlog("vods %s: lista v1 (%d, id %lu)", slug, kvods.vn, cid);
+      else
+          dlog("vods %s: lista v2 (%d; source vacio => no jugables)", slug, kvods.vn);
+    }
     return 1;
 }
 static const char *vod_source(const char *live_id) {
@@ -765,12 +844,15 @@ static void abs_url(const char *base, const char *rel, char *out, int sz) {
     snprintf(out, sz, "%s%s", tmp, rel);
 }
 int kw_vod_variant(const kvod_t *v, char **url, char *err, int esz) {
-    sh_resp_t r; char *p, *l; char best_rel[300] = "", lo_rel[300] = ""; int best_h = -1, lo_h = -1, pend_h = -1;
+    sh_resp_t r; char *p, *l, *master = NULL; char best_rel[300] = "", lo_rel[300] = ""; int best_h = -1, lo_h = -1, pend_h = -1, own = 0;
     *url = NULL;
-    if (!v || !v->src[0] || strncmp(v->src, "https://", 8) || !v->playable) {
+    if (!v || !v->playable) {
         snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0;
     }
-    if (!get_text(v->src, &r, err, esz)) { sh_resp_free(&r); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    if (v->src[0] && !strncmp(v->src, "https://", 8)) master = (char *)v->src;
+    else if (!vod_playback_master(v->id, &master, err, esz)) return 0;
+    else own = 1;
+    if (!get_text(master, &r, err, esz)) { if (own) free(master); sh_resp_free(&r); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
     p = r.data;
     while (p && *p) {
         l = p; p += strcspn(p, "\r\n"); if (*p) { *p++ = 0; while (*p == '\r' || *p == '\n') p++; }
@@ -786,8 +868,9 @@ int kw_vod_variant(const kvod_t *v, char **url, char *err, int esz) {
         }
     }
     sh_resp_free(&r);
-    if (!best_rel[0]) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
-    char abs[400]; abs_url(v->src, best_rel, abs, sizeof(abs));
+    if (!best_rel[0]) { if (own) free(master); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    char abs[400]; abs_url(master, best_rel, abs, sizeof(abs));
+    if (own) free(master);
     if (strncmp(abs, "https://", 8)) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
     *url = strdup(abs);
     if (!*url) { snprintf(err, esz, T("Sin memoria.")); return 0; }
