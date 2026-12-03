@@ -71,6 +71,7 @@ void chat_forget(const char*mid,const char*who){if(!mtx_ok)return;if(!mid)mid=""
    PollDeleteEvent) y la publica en /api/v2/channels/<slug>/polls. Solo lectura: votar requiere
    la sesion web de kick.com y la API oficial (OAuth) no tiene un endpoint de voto. */
 static kpoll_t kp;static u64 kp_t;static volatile int kp_gen;static char cslug[48];static volatile int poll_cancel;
+static volatile int ui_hidden,poll_resync;   /* v1.3: columna del chat oculta (ver chat_set_visible) */
 static void poll_clear(void){if(!mtx_ok)return;LWP_MutexLock(mtx);if(kp.active){kp.active=0;kp_gen++;}LWP_MutexUnlock(mtx);}
 static void poll_parse(const char *po){
  if(!po||jis_null(po)||*jws(po)!='{'){poll_clear();return;}
@@ -133,6 +134,7 @@ static int process_event(chat_net *n,char *json,int provider,int *subscribed) {
   chat_forget(mid,who);return 1;
  }
  if(strstr(event,"PollDeleteEvent")){poll_clear();return 1;}
+ if(strstr(event,"PollUpdateEvent")&&ui_hidden){poll_resync=1;return 1;}   /* v1.3: oculto: se resincroniza al mostrar */
  if(strstr(event,"PollUpdateEvent")){const char *pd=jget(env,"data");static char pdec[8192];if(pd&&*jws(pd)=='"'){jstr(pd,pdec,sizeof(pdec));pd=pdec;}if(pd)poll_parse(jget(pd,"poll"));return 1;}
  if(!strstr(event,"ChatMessageEvent"))return 1;
  const char *data=jget(env,"data");if(!data)return 1;
@@ -190,6 +192,7 @@ static void *chat_thread_body(void *unused) {
     int rc=cn_message(net);if(rc<0)break;
     if(rc>0){last=gettime();char *save,*line=strtok_r(net->msg,"\n",&save);while(line){int result=process_event(net,line,provider,&subscribed);if(result<=0){ok=0;terminal=result==-2;break;}line=strtok_r(NULL,"\n",&save);}}
     else usleep(20000);
+    if(poll_resync&&!ui_hidden){poll_resync=0;poll_fetch_rest();}   /* v1.3: chat visible otra vez */
     if(++batch%8==0)usleep(5000);
     u64 now=gettime();if(ticks_to_millisecs(now-last)>90000)break;
     if(!subscribed&&ticks_to_millisecs(now-started)>15000)break;
@@ -224,6 +227,9 @@ static long relay_call(const char*url,const char*post,char*out,int size){
  CURLcode rc=curl_easy_perform(c);long code=0;curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&code);curl_slist_free_all(h);curl_easy_cleanup(c);relay_rc=(int)rc;return rc==CURLE_OK?code:0;
 }
 static void nsleep(int sec){for(int i=0;i<sec*10&&nrun;i++)usleep(100000);}
+/* v1.3: columna del chat oculta (video a pantalla completa): los avisos dejan de consultar el relay
+   y las encuestas no se procesan; al volver a mostrarla se reanudan y la encuesta se resincroniza. */
+void chat_set_visible(int v){int h=!v;if(h==ui_hidden)return;ui_hidden=h;if(!h)poll_resync=1;dlog("chat: columna %s (avisos/encuestas %s)",h?"oculta":"visible",h?"en pausa":"activos");}
 static void notice_line(const char*ev){
  char kind[16],user[40],line[200];copy_field(ev,"kind",kind,sizeof(kind));copy_field(ev,"user",user,sizeof(user));if(!user[0])return;
  for(char*q=user;*q;q++)if((unsigned char)*q<32)*q=' ';
@@ -238,6 +244,7 @@ static void notice_line(const char*ev){
 static void *notice_thread_body(void*unused){
  (void)unused;char *buf=malloc(8192);if(!buf)return NULL;long seq=-1;u64 watched=0;int said=0;
  while(nrun){
+  if(ui_hidden){usleep(250000);continue;}   /* v1.3: pausa con el chat oculto */
   char url[512],body[64];u64 now=gettime();
   if(!watched||ticks_to_millisecs(now-watched)>25*60*1000){
    snprintf(url,sizeof(url),"%s/events/watch",nrelay);snprintf(body,sizeof(body),"broadcaster_user_id=%lu",nb);long c=relay_call(url,body,buf,8192);
@@ -272,7 +279,7 @@ static int stop_bounded(lwp_t *t,volatile int *runflag,volatile int *done,lwp_t 
  LWP_JoinThread(*t,NULL);*t=LWP_THREAD_NULL;return 1;}
 static int reap(lwp_t *zombie,volatile int *done){if(*zombie==LWP_THREAD_NULL)return 1;if(!*done)return 0;LWP_JoinThread(*zombie,NULL);*zombie=LWP_THREAD_NULL;dlog("chat: el hilo abandonado termino");return 1;}
 static void notices_stop(void){stop_bounded(&nth,&nrun,&nth_done,&nth_zombie,"chat_stop/avisos");}
-static void notices_start(unsigned long b){notices_stop();if(!reap(&nth_zombie,&nth_done))return;const char*r=auth_relay();if(!b||!r||!r[0]||strlen(r)>=sizeof(nrelay))return;snprintf(nrelay,sizeof(nrelay),"%s",r);nb=b;nrun=1;nth_done=0;if(LWP_CreateThread(&nth,notice_thread,NULL,NULL,160*1024,50)<0){nrun=0;nth_done=1;nth=LWP_THREAD_NULL;}}
+static void notices_start(unsigned long b){notices_stop();if(!reap(&nth_zombie,&nth_done))return;const char*r=auth_relay();if(!b||!r||!r[0]||strlen(r)>=sizeof(nrelay))return;snprintf(nrelay,sizeof(nrelay),"%s",r);nb=b;nrun=1;nth_done=0;if(LWP_CreateThread(&nth,notice_thread,NULL,NULL,160*1024,40)<0){nrun=0;nth_done=1;nth=LWP_THREAD_NULL;}}
 void chat_stop(void){pending_start=0;poll_cancel=1;connected=0;notices_stop();stop_bounded(&th,&run,&th_done,&th_zombie,"chat_stop/chat");guard_where("loop");}
 /* hilo principal, cada cuadro (chat_get): arranca el chat que quedo esperando a un zombi */
 static void chat_retry_pending(void);

@@ -536,7 +536,11 @@ int kw_play_url(const kstream_t *s, char *url, int usz, char *refresh, int rsz, 
         return 0;
     }
     if (k_server[0]) {
-        snprintf(url, usz, "%s/play/%s.m3u8?mode=%s&max_h=360", k_server, s->slug, pm[k_play_mode]);
+        /* v1.3: proxy -> variants=1 (maestra con 360p + 160p hecha por el companion) y directo ->
+           master=1 (la maestra de Kick): la Wii guarda la de 160p y puede bajar sola si no da.
+           Un companion viejo ignora el parametro y responde como antes (sin bajada automatica). */
+        snprintf(url, usz, "%s/play/%s.m3u8?mode=%s&max_h=360%s", k_server, s->slug, pm[k_play_mode],
+                 k_play_mode == PM_PROXY ? "&variants=1" : k_play_mode == PM_DIRECT ? "&master=1" : "");
         /* en modo directo el token de Kick vence: se renueva pidiendo el canal al companion */
         if (k_play_mode == PM_DIRECT) snprintf(refresh, rsz, "%s/api/channels/%s", k_server, s->slug);
         return 1;

@@ -22,6 +22,14 @@
  *     mas viejo y se muestra con reloj de pared); prioridad del hilo de video 40 -> 52
  *     (por encima del chat y los avisos).
  *   - registro en sd:/apps/KickWii/log.txt (dlog.c).
+ *
+ * v1.3 (rendimiento):
+ *   - pick_variant lee FRAME-RATE: a igual alto gana <= 30 fps, y un 60 fps pierde contra
+ *     cualquier 30 fps de >= 240p (360p60 es el doble de decodificacion que 360p30).
+ *   - con el companion, el modo proxy pide una maestra (variants=1) y el directo la maestra
+ *     de Kick (master=1): asi fallback_url (160p) existe y la bajada automatica funciona.
+ *   - filtro de desbloqueo H.264 apagado (skip_loop_filter) tambien en 360p/270p.
+ *   - tras bajar a 160p por red/CPU se queda en 160p aunque se renueve la lista (lowq).
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -398,10 +406,11 @@ static char *next_line(char **p) {
 /* elige la variante. Sin limite: la mas chica con video. Con limite (Kick): la mas
    grande con alto <= lim_h (360p), y guarda la mas liviana (160p) como reserva.
    Nunca elige >= 480p cuando hay limite. */
+#define HIGH_FPS_PENALTY 150   /* v1.3: igual que el companion (variant_rank) */
 static int pick_variant(char *txt, const char *base, char *out, int sz) {
     char *p = txt, *l, *pending = NULL;
     long best = -1; int found = 0;
-    long fb_best = -1;
+    long fb_best = -1; int fb_hi = 0;
     char pend[512];
     fallback_url[0] = 0; fallback_h = 0; cur_h = 0;
     while ((l = next_line(&p))) {
@@ -410,12 +419,17 @@ static int pick_variant(char *txt, const char *base, char *out, int sz) {
             int w = 0, h = 0; long bw = 0; char *r;
             if ((r = strstr(pending, "RESOLUTION="))) sscanf(r + 11, "%dx%d", &w, &h);
             if ((r = strstr(pending, "BANDWIDTH="))) bw = atol(r + 10);
+            double fps = 0;
+            if ((r = strstr(pending, "FRAME-RATE="))) fps = atof(r + 11);
+            int hi_fps = fps > 31.0;       /* 50/60 fps: el doble de trabajo para el decodificador */
             int audio_only = (strstr(pending, "CODECS=") && !strstr(pending, "avc1") && !strstr(pending, "avc3") && !w);
             long score;
             if (lim_h > 0) {
                 if (!h || h > lim_h || audio_only) { pending = NULL; continue; }   /* nunca 480p+ */
-                if (fb_best < 0 || h < fb_best) { fb_best = h; resolve(base, l, fallback_url, sizeof(fallback_url)); fallback_h = h; }
-                score = cur_vmode == VM_AUDIO ? bw : (long)(10000 - h);        /* la mas alta <= limite */
+                /* reserva: la mas baja; a igual alto, la de 30 fps */
+                if (fb_best < 0 || h < fb_best || (h == fb_best && fb_hi && !hi_fps)) { fb_best = h; fb_hi = hi_fps; resolve(base, l, fallback_url, sizeof(fallback_url)); fallback_h = h; }
+                /* la mas alta <= limite; 60 fps cuenta como 150 lineas menos (360p30 > 360p60, 270p30 > 360p60 > 160p30) */
+                score = cur_vmode == VM_AUDIO ? bw : (long)(10000 - h) + (hi_fps ? HIGH_FPS_PENALTY : 0);
             }
             else if (cur_vmode == VM_AUDIO) score = bw;
             else if (audio_only) score = 0x7FFFFFF0;
@@ -464,6 +478,15 @@ static int open_master(const char *murl, char *url, int usz) {
     return 1;
 }
 
+/* v1.3: abre purl y solo pisa url si salio bien (antes, si fallaba, url quedaba con la URL de la
+   maestra y el bucle la leia como lista de medios: las variantes parecian segmentos) */
+static int open_master_keep(char *url, int usz) {
+    static char nu[4096];
+    if (!open_master(purl, nu, sizeof(nu))) return 0;
+    snprintf(url, usz, "%s", nu);
+    return 1;
+}
+
 /* Kick: el token JWT de playback_url vence (~10 min). Pide de nuevo el canal (a kick.com
    o al companion, que responde con la misma forma) y vuelve a abrir la lista maestra.
    Una sola peticion, solo si el video fallo. */
@@ -502,7 +525,7 @@ static int refresh_token(char *url, int usz) {
         return 0;
     }
     snprintf(purl, sizeof(purl), "%s", murl);
-    return open_master(purl, url, usz);
+    return open_master_keep(url, usz);
 }
 
 /* vuelve a pedir la lista maestra (Kick: con token nuevo) y elige variante otra vez */
@@ -521,7 +544,7 @@ static int remaster(char *url, int usz, const char *why) {
     dlog("hls: vuelvo a la lista maestra (%s)", why);
     if (refresh_api[0] && refresh_token(url, usz)) return 1;
     if (fatal_err || abort_req) return 0;
-    return open_master(purl, url, usz);
+    return open_master_keep(url, usz);
 }
 
 static void *net_thread_body(void) {
@@ -722,6 +745,7 @@ static void *net_thread_body(void) {
             snprintf(variant_info, sizeof(variant_info), T("%dp (auto, liviano)"), fallback_h);
             cur_h = fallback_h; fallback_url[0] = 0; slow = 0; n_downgrade++;
             last_end = -1; end_t = 0;
+            if (lim_h && !lowq) lowq = 1;   /* v1.3: al renovar la lista no volver a 360p (otro tiron de 8 s) */
             continue;
         }
         if (need_master) {
@@ -990,7 +1014,9 @@ static void *vid_thread_body(void *arg) {
         double lag = (valid && ppts >= 0) ? clock - ppts : 0;
         int key = (pk->flags & AV_PKT_FLAG_KEY) != 0;
         if (lag > 30 || lag < -30) lag = 0;      /* discontinuidad: no descartar */
-        if (vc->width * vc->height > 640 * 368) vc->skip_loop_filter = AVDISCARD_ALL;
+        /* v1.3: sin filtro de desbloqueo tambien en 360p/270p (antes solo > 640x368): es ~20-30% del
+           tiempo de decodificacion H.264 por software; a esta resolucion apenas se nota. 160p lo conserva. */
+        if (vc->height >= 240 || vc->width * vc->height > 640 * 368) vc->skip_loop_filter = AVDISCARD_ALL;
         if (lag > 1.2 && !key) { av_packet_free(&pk); ndropped++; continue; }
         vc->skip_frame = lag > 0.3 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
         u64 td0 = gettime();
