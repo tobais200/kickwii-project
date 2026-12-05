@@ -251,7 +251,7 @@ u32 in_poll(void) {
 /* posicion forzada del puntero (pruebas automaticas) */
 void in_set_ptr(int x, int y, int valid) { vx = x; vy = y; in_ptr.x = x; in_ptr.y = y; in_ptr.valid = valid; in_ptr.virt = 1; in_ptr.idle = 0; forced = valid; }
 
-#ifdef SHOTTOUR
+#if defined(SHOTTOUR) || defined(KTV_DEMO)
 void in_hide_ptr(void) { forced = 1; in_ptr.valid = 0; in_ptr.virt = 1; }
 #endif
 int in_key(void) {

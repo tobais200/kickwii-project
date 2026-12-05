@@ -43,6 +43,7 @@ int  in_key(void);
 void in_inject_key(int k);
 void in_inject_btn(u32 b);
 void in_set_ptr(int x, int y, int valid);
+void in_hide_ptr(void);
 #ifdef AUTOTEST
 u32  at_hook(void);
 #endif
@@ -296,6 +297,16 @@ typedef struct {
     u8 *y, *u, *v;
 } tv_pic_t;
 void  tp_init(void);
+/* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
+int    tp_paused(void);
+void   tp_pause(int on);
+double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
+void   tp_go_live(void);
+double tp_duration(void);     /* clip/VOD: duracion total (0 si no se sabe) */
+double tp_position(void);     /* clip/VOD: posicion actual */
+void   tp_seek(double t);
+void   tp_set_quality(int q); /* 0 automatica, 1 liviana (160p), 2 solo audio */
+int    tp_quality(void);
 int   tp_play(const char *url, int vmode);
 /* clip: lista HLS en memoria (se copia), se corta a los dur_s segundos; termina en TP_ENDED */
 int   tp_play_clip(const char *playlist, int dur_s);

@@ -413,6 +413,11 @@ int ui_hint_bar(const char *const *it, int n) {
         int lw = gfx_text_w(&font_small, it[2 * i + 1]), w = 22 + lw;
         int hov = ui_hover(x - 4, y, w + 8, 26);
         gfx_ring(x + 8, y + 13, 9, 1, hov ? C_ACCENT : C_DIM, 255);
+        if (it[2 * i][0] == 1 || it[2 * i][0] == 2) {   /* smart tv: flecha de la cruceta (arriba / abajo) */
+            u32 c = hov ? C_ACCENT : C_TEXT; int cx = x + 8, cy = y + 13;
+            if (it[2 * i][0] == 1) gfx_tri(cx, cy - 4, cx + 5, cy + 3, cx - 5, cy + 3, c);
+            else gfx_tri(cx - 5, cy - 3, cx + 5, cy - 3, cx, cy + 4, c);
+        } else
         gfx_text_c(&font_small, x + 8, y + 5, it[2 * i], hov ? C_ACCENT : C_TEXT);
         gfx_text(&font_small, x + 22, y + 5, it[2 * i + 1], hov ? C_TEXT : C_DIM);
         if (ui_click(x - 4, y, w + 8, 26)) hit = i;
