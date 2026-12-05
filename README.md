@@ -6,10 +6,9 @@ Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams,
 Performance and stability release, plus a fix for channel VODs.
 
 - **Channel VODs work again:** Kick stopped returning a playable `source` in `api/v2/channels/<slug>/videos`. KickWii now lists VODs from `web.kick.com/api/v1/channels/<id>/videos` and asks `web.kick.com/api/v1/stream/<id>/playback` for the HLS master (360p, or 160p). VODs that still have no playable URL are shown **greyed out** with a "no disponible" badge (the badge no longer overlaps the duration in 4:3); pressing A on one shows "Este VOD no se puede reproducir." and nothing breaks.
-- **Smoother video (30 fps first):** the player reads each variant's `FRAME-RATE` and prefers 30 fps over 60 fps at the same height (360p30 beats 360p60). In companion **proxy** mode the server also offers a 160p fallback (`variants=1`, backward compatible), and the direct-mode master can be requested with `master=1`.
+- **Smoother video (30 fps first):** the player reads each variant's `FRAME-RATE` and prefers 30 fps over 60 fps at the same height (360p30 beats 360p60).
 - **Lighter decoding:** the H.264 deblocking (loop) filter is skipped from 240p up (360p/270p) and restored on 160p.
 - **Chat:** alerts run at a lower thread priority; polls/alerts pause while the chat column is hidden; animated emotes freeze while the video is struggling (not during the first seconds or right after closing a QR) and resume when it recovers.
-- **Companion server (optional):** transcoder now outputs Baseline profile, level 3.0, no B-frames; `ffmpeg` children are cleaned up on SIGTERM as well as Ctrl+C; a single `Cache-Control` header; the playback-variant cache is now keyed by channel *and* height.
 - Version 1.3 in `meta.xml` and the on-screen version.
 
 ## What's new in v1.2
