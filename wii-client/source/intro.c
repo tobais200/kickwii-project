@@ -161,9 +161,8 @@ static void draw(int ms, int out_ms) {
         }
         gfx_text_c(&font_small, SCR_W/2, 350, net_done ? (net_res ? T("Conectado") : T("Sin red")) : T("Conectando..."), 0x5A5E64);
     }
-    /* pie: aviso y atribucion de la musica (CC BY 3.0) */
+    /* pie: atribucion de la musica (CC BY 3.0) */
     if (ms > 2200) {
-        gfx_text_c(&font_small, SCR_W/2, 430, T("App no oficial - no afiliada a Kick"), 0x45484D);
         gfx_text_c(&font_small, SCR_W/2, 448, T("M\xc3\xbasica: Debussy, Clair de lune - piano Laurens Goedhart (dominio p\xc3\xba" "blico)"), 0x45484D);
         gfx_text(&font_small, SCR_W-92, 18, T("A: saltar"), 0x45484D);
     }
