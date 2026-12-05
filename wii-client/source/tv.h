@@ -43,6 +43,8 @@ int  in_key(void);
 void in_inject_key(int k);
 void in_inject_btn(u32 b);
 void in_set_ptr(int x, int y, int valid);
+/* smart tv: el IR se perdio apuntando por encima (-1) / por debajo (+1) de la pantalla hace poco; 0 si no */
+int in_ptr_edge(void);
 void in_hide_ptr(void);
 #ifdef AUTOTEST
 u32  at_hook(void);

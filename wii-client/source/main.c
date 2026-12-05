@@ -993,13 +993,19 @@ static void draw_home(void) {
     {   /* smart tv: con el puntero, el borde de abajo baja a la fila siguiente y el de arriba sube a la anterior
            (la pantalla se desplaza sola, una fila cada ~0,4 s) */
         static u64 band_t = 0;
-        if (in_ptr.valid && nav_focus < 0 && (!band_t || ticks_to_millisecs(gettime() - band_t) >= 400)) {
+        int edge = in_ptr.valid ? 0 : in_ptr_edge();   /* IR perdido por arriba/abajo: seguir scrolleando hacia ese lado */
+        if ((in_ptr.valid || edge) && nav_focus < 0 && (!band_t || ticks_to_millisecs(gettime() - band_t) >= 400)) {
             int nr = home_srow;
+            if (edge) nr = home_row_step(home_srow, edge); else
             /* bandas de scroll: abajo desde 34 px sobre la barra de ayuda hasta el borde (SCR_H), arriba desde el borde
              * (y = 0) hasta y = 114; sobre los botones de la barra de ayuda / superior no se scrollea (sus clics siguen igual) */
             if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H && !(in_ptr.y >= SCR_H - 26 && (ui_hint_hot || in_ptr.x >= ui_hint_x0))) nr = home_row_step(home_srow, 1);
             else if (in_ptr.y >= 0 && in_ptr.y < 78 + 36 && home_srow > 0 && !(in_ptr.y < 44 && tb_hot)) nr = home_row_step(home_srow, -1);
-            if (nr != home_srow) { home_srow = home_row = nr; home_anim = 1; band_t = gettime(); }
+            if (nr != home_srow) {
+#ifdef KTV_DEMO
+                dlog("DBG banda: fila %d -> %d (ptr %d,%d valid=%d borde=%d)", home_srow, nr, in_ptr.x, in_ptr.y, in_ptr.valid, edge);
+#endif
+                home_srow = home_row = nr; home_anim = 1; band_t = gettime(); }
         }
     }
     if (in_ptr.valid && nflt) {   /* puntero en los bordes de la fila: desplazarla */
@@ -2114,6 +2120,8 @@ static void anim_strain_update(void) {
 /* smart tv: indicador "Cargando / Buscando..." centrado sobre el video (el video no se dibuja debajo) */
 static void draw_wait_pill(int chatm) {
     const char *st = tp_status();
+    /* ya reproduciendo pero sin el primer cuadro nuevo (p. ej. descartando hasta el punto buscado): no decir "Reproduciendo" */
+    if (tp_state() == TP_PLAYING && !strstr(st, "...")) st = T("Cargando...");
     int cx = chatm ? CHAT_X / 2 : SCR_W / 2, w = gfx_text_w(&font_bold, st) + 76, h = 52, x = cx - w / 2, y = SCR_H / 2 - h / 2 - 10;
     if (w < 200) { w = 200; x = cx - w / 2; }
     gfx_rrect(x, y, w, h, 14, 0x000000, 215);
@@ -2146,7 +2154,9 @@ static int watch_frame(int input) {
             int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2, cx = chatm ? CHAT_X / 2 : SCR_W / 2;
             if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, vy, SCR_W, vh); gfx_rect_a(0, vy, SCR_W, vh, 0, 150); }
             if (tp_state() == TP_PLAYING && !tp_has_video()) { gfx_text_c(&font_bold, cx, 230, T("Solo audio"), C_DIM); draw_vu(cx - 120, 260, 240, 14); }
-            else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); } else draw_wait_pill(chatm); }   /* smart tv: indicador bien visible aunque no haya miniatura */
+            else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
+                else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, cx, 230, 30, C_DIM); text_bold(&font_bold, cx - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
+                else draw_wait_pill(chatm); }   /* smart tv: indicador bien visible aunque no haya miniatura */
             else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
         if (osd) { if (chatm) draw_info_strip(); else draw_info_card(); }

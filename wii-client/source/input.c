@@ -9,6 +9,7 @@
 #include <ogc/lwp.h>
 #include <math.h>
 #include "tv.h"
+#include "dlog.h"
 #include "guard.h"
 
 static int kb_ok = 0;
@@ -20,6 +21,7 @@ static u32 rep_btn = 0;
 static u64 rep_t0 = 0, rep_last = 0;
 in_ptr_t in_ptr = { 320, 240, 0, 0, 0, 0 };
 static float vx = 320, vy = 240;
+static int ir_edge = 0, ir_was = 0; static u64 ir_edge_t = 0;
 static u64 vlast = 0;
 static int forced = 0;
 
@@ -186,6 +188,13 @@ u32 in_poll(void) {
     WPADData *wd = WPAD_Data(0);
     float dt = vlast ? ticks_to_millisecs(now - vlast) / 16.7f : 1; vlast = now;
     if (dt > 4) dt = 4;
+    {   /* smart tv: recordar si el IR se perdio saliendo por el borde de arriba o de abajo (Dolphin y el Wiimote
+         * pierden el IR cerca del borde superior: sin esto la banda de scroll de arriba se frenaba tras una fila) */
+        int irv = !forced && wd && wd->ir.valid;
+        if (irv || forced) { ir_edge = 0; ir_was = 1; }
+        else if (ir_was) { ir_was = 0; ir_edge = vy < 114 ? -1 : vy >= SCR_H - 60 ? 1 : 0; ir_edge_t = now; }
+        if (d) ir_edge = 0;   /* cualquier boton corta el scroll por borde */
+    }
     if (forced) {
         /* puntero fijado por la prueba automatica */
     } else if (wd && wd->ir.valid) {
@@ -225,6 +234,13 @@ u32 in_poll(void) {
 #if defined(POLL_DEMO) || defined(NO_IR)
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
 #endif
+#ifdef KTV_DEMO
+    {   /* prueba: cambios de validez del IR / puntero */
+        static int lir = -1, lpv = -1;
+        int irv = wd ? wd->ir.valid : -1;
+        if (irv != lir || in_ptr.valid != lpv) { dlog("DBG ptr: ir.valid=%d ir=(%.0f,%.0f) vy=%.0f ptr.valid=%d forced=%d", irv, wd ? wd->ir.x : -1.f, wd ? wd->ir.y : -1.f, vy, in_ptr.valid, forced); lir = irv; lpv = in_ptr.valid; }
+    }
+#endif
     if (vx < 0) vx = 0; if (vx >= SCR_W) vx = SCR_W-1;
     if (vy < 0) vy = 0; if (vy > 479) vy = 479;
     in_ptr.x = (int)vx; in_ptr.y = (int)vy;
@@ -249,6 +265,7 @@ u32 in_poll(void) {
 }
 
 /* posicion forzada del puntero (pruebas automaticas) */
+int in_ptr_edge(void) { return ir_edge && ticks_to_millisecs(gettime() - ir_edge_t) < 8000 ? ir_edge : 0; }
 void in_set_ptr(int x, int y, int valid) { vx = x; vy = y; in_ptr.x = x; in_ptr.y = y; in_ptr.valid = valid; in_ptr.virt = 1; in_ptr.idle = 0; forced = valid; }
 
 #if defined(SHOTTOUR) || defined(KTV_DEMO)
