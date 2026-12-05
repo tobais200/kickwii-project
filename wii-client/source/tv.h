@@ -150,6 +150,7 @@ typedef struct {
     char avatar[768];
     char banner[768];
     char catart[768];
+    unsigned long catid; /* id de la categoria en Kick (0 si no se sabe) */
     char bio[256];
     int  viewers;
     int  followers;

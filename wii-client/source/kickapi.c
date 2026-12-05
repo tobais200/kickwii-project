@@ -240,6 +240,7 @@ static void parse_kick_live(const char *e, kstream_t *s) {
     jcopy(e, "title", s->title, sizeof(s->title));
     jcopy(cat, "name", s->cat, sizeof(s->cat));
     jcopy(cat, "slug", cs, sizeof(cs));
+    s->catid = (unsigned long)jnum(jget(cat, "id"));
     jcopy(e, "language", s->lang, sizeof(s->lang));
     jcopy(e, "start_time", s->start, sizeof(s->start));
     small_thumb(jget(e, "thumbnail"), s->thumb, sizeof(s->thumb));

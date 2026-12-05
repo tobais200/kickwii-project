@@ -54,7 +54,14 @@ static char live_after[160] = "";
 static int live_more = 0, live_loaded = 0;
 static char live_err[220] = "";
 static int *flt = NULL, nflt = 0, nhidden = 0;
-static char cats[8][48],catsart[8][768]; static int ncats = 0, cat_sel = 0;
+static char cats[8][48],catsart[8][768]; static unsigned long catsid[8]; static int ncats = 0, cat_sel = 0;
+/* smart tv: Inicio con tiras de directos por categoria (las 4 principales). Se piden de a una, solo cuando la fila
+   entra en pantalla; las miniaturas se cargan al dibujar cada tarjeta visible (cache LRU de thumbs.c). */
+#define NSTRIP 4
+#define STRIP_N 12
+static klist_t hstrip[NSTRIP]; static int hstrip_state[NSTRIP], hstrip_sel[NSTRIP]; static char hstrip_name[NSTRIP][48];
+static unsigned long hstrip_id[NSTRIP]; static u64 hstrip_next[NSTRIP]; static int strip_want = -1;
+static void strips_reset(void) { int k; for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; hstrip_name[k][0] = 0; hstrip_id[k] = 0; hstrip_next[k] = 0; } strip_want = -1; }
 static int bsel=0,b_act=0,rec_pick=-1,watch_details=1;
 static u64 layout_grace = 0;
 static int watch_chat_started = 0;
@@ -200,7 +207,7 @@ static void rebuild_filter(void) {
     for (i = 0; i < live.n && ncats < 8; i++) {
         if (hidden_by_filter(&live.v[i]) || !live.v[i].cat[0]) continue;
         for (j = 0; j < ncats; j++) if (!strcmp(cats[j], live.v[i].cat)) break;
-        if (j == ncats) {snprintf(cats[ncats],sizeof(cats[0]),"%s",live.v[i].cat);snprintf(catsart[ncats],sizeof(catsart[0]),"%s",live.v[i].catart);ncats++;}
+        if (j == ncats) {snprintf(cats[ncats],sizeof(cats[0]),"%s",live.v[i].cat);snprintf(catsart[ncats],sizeof(catsart[0]),"%s",live.v[i].catart);catsid[ncats]=live.v[i].catid;ncats++;}
     }
     if (cat_sel < 0 || cat_sel > ncats) cat_sel = 0;
     for (i = 0; i < live.n; i++) {
@@ -235,6 +242,7 @@ static void load_live(int reset) {
         /* busy_draw()/curl progress can re-enter draw_home(): never leave stale
            filter indices pointing into a cleared or partially rebuilt list. */
         free(flt); flt = NULL; nflt = nhidden = ncats = 0;
+        strips_reset();
         live_more = 0; cat_sel = sel = 0; scroll = scroll_t = 0;
         klist_clear(&live); live_after[0] = 0;
     }
@@ -778,11 +786,12 @@ static void demo_notice(void) {
 /* desplazamiento suave hacia un objetivo */
 static int ease(int *v, int t) { int o = *v; *v += (t - *v) / 3; if (abs(t - *v) < 3) *v = t; return o != *v; }
 
-enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_SETTINGS };
+enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_SETTINGS, HA_STRIP, HA_STRIPALL };
 static int h_act = HA_NONE, h_arg = 0;
 
 /* ---------------------------------------------------------------- Inicio: destacado + filas */
-static int home_row = 0, hcat = 0, hsc[2] = { 0, 0 }, hsc_t[2] = { 0, 0 }, hv = 0, hv_t = 0;
+static int home_srow = 0;   /* fila a la que sigue el scroll (el puntero mueve el foco, no el scroll) */
+static int home_row = 0, hcat = 0, hsc[2 + NSTRIP], hsc_t[2 + NSTRIP], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2.. tiras por categoria */
 static int home_anim = 0;   /* 1 mientras algo se desliza: redibujar */
 /* smart tv: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
 static void row_edge(int *t, int y, int h, int content, int view) {
@@ -800,7 +809,20 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HCAT_CH (HCAT_CW * 4 / 3)
 #define HROW_GAP 12
 #define HROW0_Y 324
-#define HROW1_SHIFT 156
+#define HROW1_Y (HROW0_Y + HROW_CH + 56)
+#define HSTRIP_Y(k) (HROW1_Y + HCAT_CH + 56 + (k) * 140)
+/* filas validas del Inicio */
+static int home_nstrips(void) { return active_category.id ? 0 : (ncats < NSTRIP ? ncats : NSTRIP); }
+static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; return r >= 2 && r - 2 < home_nstrips(); }
+static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < 2 + NSTRIP && !home_row_ok(n)) n += dir; return n >= 0 && n < 2 + NSTRIP ? n : r; }
+/* abajo de cada fila (sin escalar) para que quede entera a la vista al enfocarla */
+static int home_row_bottom(int r) { if (r == 0) return HROW0_Y + HROW_CH + 22; if (r == 1) return HROW1_Y + HCAT_CH + 4; return HSTRIP_Y(r - 2) + HROW_CH + 22; }
+/* id de una categoria: el del directo, o el del catalogo (por nombre) */
+static unsigned long cat_id_by_name(const char *name) {
+    int ids[64], n = kc_view(ids, 64, k_show_mature, 0, name), i;
+    for (i = 0; i < n; i++) { kc_category c; if (kc_get(ids[i], &c) && !strcasecmp(c.name, name)) return c.id; }
+    return 0;
+}
 static const char *home_lang_hint(char *b, int sz) { snprintf(b, sz, T("Idioma: %s"), k_lang_name(k_lang)); return b; }
 static void draw_home(void) {
     int W = SCR_W, i;
@@ -815,12 +837,15 @@ static void draw_home(void) {
         if (!im) im = thumb_get(f->thumb);
         draw_hero(im, gfx_widescreen() ? SCR_H : 360);
     }
-    hv_t = home_row ? HROW1_SHIFT : 0;
+    if (!home_row_ok(home_row)) home_row = 0;
+    hv_t = 0;
+    if (!home_row_ok(home_srow)) home_srow = 0;
+    if (home_srow) { hv_t = home_row_bottom(home_srow) + 6 - (SCR_H - 26); if (hv_t < 0) hv_t = 0; }
     home_anim = ease(&hv, hv_t);
     int oy = -hv;
     if (f && 62 + oy > 44) { int lw = live_badge(16, 62 + oy); view_badge(16 + lw + 6, 62 + oy, f->viewers); }
     int iy = 206 + oy;
-    if (f && iy > 44) {
+    if (f && iy > 44 && iy < SCR_H - 26 - 60) {
         avatar(f, f->avatar, 16, iy, 60, 1);
         text_bold(&font_title, 90, iy + 2, f->name, C_TEXT);
         char line[160];
@@ -830,7 +855,7 @@ static void draw_home(void) {
         gfx_text_fit(&font_small, 90, iy + 50, up, C_TEXT, W * 60 / 100);
     }
     /* puntos del carrusel */
-    if (nflt > 1 && 296 + oy > 44) {
+    if (nflt > 1 && 296 + oy > 44 && 296 + oy < SCR_H - 26) {
         int nd = nflt < 7 ? nflt : 7, act = sel % nd, dx = W / 2 - (nd * 12 + 14) / 2, dy = 298 + oy;
         for (i = 0; i < nd; i++) {
             if (i == act) { gfx_rrect(dx, dy - 3, 24, 6, 3, C_ACCENT, 255); dx += 30; }
@@ -844,7 +869,10 @@ static void draw_home(void) {
         if (active_category.id) snprintf(rest, sizeof rest, " \xc2\xb7 %s", active_category.name);
         else if (cat_sel > 0 && cat_sel <= ncats) snprintf(rest, sizeof rest, " \xc2\xb7 %s", cats[cat_sel - 1]);
         else snprintf(rest, sizeof rest, " %s", T("ahora"));
+        int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        gfx_clip(0, 44, W, SCR_H - 26 - 44);
         row_title(MX, y - 24, T("En vivo"), rest);
+        gfx_noclip();
         int fx = sel * (cw + HROW_GAP);
         if (fx < hsc_t[0]) hsc_t[0] = fx;
         if (fx + cw > hsc_t[0] + view - 16) hsc_t[0] = fx + cw - view + 16;
@@ -859,15 +887,15 @@ static void draw_home(void) {
                 const kstream_t *s = filtered_stream(i); if (!s) continue;
                 int hov = wide_card(s, x, y, cw, ch, foc, 1);
                 gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
-                if (hov && in_ptr.valid && sel != i) { sel = i; home_row = 0; }
-                if (ui_click(x, y, cw, ch + 20)) { h_act = HA_OPEN; h_arg = i; }
+                if (hov && pin && sel != i) { sel = i; home_row = 0; }
+                if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_OPEN; h_arg = i; }
             } else {
-                int hov = ui_hover(x, y, cw, ch);
+                int hov = ui_hover(x, y, cw, ch) && pin;
                 gfx_rrect(x, y, cw, ch, 8, hov || foc ? C_PANEL2 : C_PANEL, 255);
                 gfx_icon(IC_DOWN, x + cw / 2, y + ch / 2 - 12, 18, C_ACCENT);
                 gfx_text_c(&font_small, x + cw / 2, y + ch / 2 + 4, T("Mostrar m\xc3\xa1s"), C_TEXT);
                 if (foc || hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
-                if (ui_click(x, y, cw, ch)) h_act = HA_MORE;
+                if (pin && ui_click(x, y, cw, ch)) h_act = HA_MORE;
             }
         }
         gfx_noclip();
@@ -880,9 +908,12 @@ static void draw_home(void) {
     }
     /* fila 1: categorias (las de los directos cargados) */
     {
-        int y = HROW0_Y + HROW_CH + 56 + oy, cw = HCAT_CW, ch = HCAT_CH, n = active_category.id ? 0 : ncats + 1, view = W - MX;
-        if (n > 1 && y < SCR_H) {
+        int y = HROW1_Y + oy, cw = HCAT_CW, ch = HCAT_CH, n = active_category.id ? 0 : ncats + 1, view = W - MX;
+        int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        if (n > 1 && y < SCR_H - 26 && y + ch > 44) {
+            gfx_clip(0, 44, W, SCR_H - 26 - 44);
             row_title(MX, y - 24, T("Categor\xc3\xad" "as"), T(" para vos"));
+            gfx_noclip();
             int fx = hcat * (cw + HROW_GAP);
             if (fx < hsc_t[1]) hsc_t[1] = fx;
             if (fx + cw > hsc_t[1] + view - 16) hsc_t[1] = fx + cw - view + 16;
@@ -894,19 +925,72 @@ static void draw_home(void) {
                 if (x + cw < 0 || x > W) continue;
                 int foc = home_row == 1 && i == hcat && !in_ptr.valid && nav_focus < 0;
                 int hov = cat_card(i ? cats[i - 1] : T("Todas"), i ? catsart[i - 1] : "", x, y, cw, ch, foc, cat_sel == i);
-                if (hov && in_ptr.valid) { hcat = i; home_row = 1; }
-                if (ui_click(x, y, cw, ch)) { h_act = HA_CAT; h_arg = i; }
+                if (hov && pin) { hcat = i; home_row = 1; }
+                if (pin && ui_click(x, y, cw, ch)) { h_act = HA_CAT; h_arg = i; }
             }
             gfx_noclip();
             row_edge(&hsc_t[1], y, ch, n * (cw + HROW_GAP) + 16, view);
         }
     }
-    {   /* smart tv: con el puntero tambien se baja a la fila de categorias (quedaba tapada por la barra de
-           ayuda y no se podia apuntar): borde de abajo -> fila 1, borde de arriba -> fila 0 */
-        int n1 = active_category.id ? 0 : ncats + 1;
-        if (in_ptr.valid && nav_focus < 0) {
-            if (home_row == 0 && n1 > 1 && in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H - 26) { home_row = 1; home_anim = 1; }
-            else if (home_row == 1 && in_ptr.y >= 44 && in_ptr.y < 44 + 40) { home_row = 0; home_anim = 1; }
+    /* tiras de directos de las categorias principales (se piden al entrar en pantalla) */
+    {
+        int k, ns = home_nstrips(), cw = HROW_CW, ch = HROW_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        for (k = 0; k < ns; k++) {
+            int y = HSTRIP_Y(k) + oy, r = 2 + k;
+            if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
+            if (strcmp(hstrip_name[k], cats[k])) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; }
+            if (hstrip_state[k] == 0 && strip_want < 0 && y < SCR_H - 26 - 20 && (!hstrip_next[k] || gettime() >= hstrip_next[k])) strip_want = k;
+            const klist_t *L = &hstrip[k]; int n = hstrip_state[k] > 0 ? L->n : 0, items = n + 1;
+            gfx_clip(0, 44, W, SCR_H - 26 - 44);
+            {   /* titulo: nombre de la categoria (clic: abrirla) */
+                int tw = gfx_text_w(&font_bold, cats[k]) + 1, hv2 = pin && ui_hover(MX, y - 26, tw + 90, 22);
+                text_bold(&font_bold, MX, y - 24, cats[k], hv2 ? C_ACCENT : C_TEXT);
+                gfx_text(&font_small, MX + tw + 10, y - 22, T("Ver todo >"), hv2 ? C_ACCENT : C_DIM);
+                if (pin && ui_click(MX, y - 26, tw + 90, 22)) { h_act = HA_STRIPALL; h_arg = k; }
+            }
+            int fx = hstrip_sel[k] * (cw + HROW_GAP);
+            if (fx < hsc_t[r]) hsc_t[r] = fx;
+            if (fx + cw > hsc_t[r] + view - 16) hsc_t[r] = fx + cw - view + 16;
+            if (hsc_t[r] < 0) hsc_t[r] = 0;
+            home_anim |= ease(&hsc[r], hsc_t[r]);
+            if (hstrip_state[k] <= 0) {
+                int i;
+                for (i = 0; i < 6; i++) gfx_rrect(MX + i * (cw + HROW_GAP), y, cw, ch, 8, C_PANEL, 255);
+                gfx_text_c(&font_small, W / 2, y + ch / 2 - 6, hstrip_state[k] < 0 ? T("No se pudo cargar esta categor\xc3\xad" "a") : T("Cargando..."), C_DIM);
+            } else {
+                for (i = 0; i < items; i++) {
+                    int x = MX + i * (cw + HROW_GAP) - hsc[r];
+                    if (x + cw < 0 || x > W) continue;
+                    int foc = home_row == r && i == hstrip_sel[k] && !in_ptr.valid && nav_focus < 0;
+                    if (i < n) {
+                        const kstream_t *s = &L->v[i];
+                        int hov = wide_card(s, x, y, cw, ch, foc, 1);
+                        gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
+                        if (hov && pin) { hstrip_sel[k] = i; home_row = r; }
+                        if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_STRIP; h_arg = k * 100 + i; }
+                    } else {
+                        int hov = pin && ui_hover(x, y, cw, ch);
+                        gfx_rrect(x, y, cw, ch, 8, hov || foc ? C_PANEL2 : C_PANEL, 255);
+                        gfx_icon(IC_PLAY, x + cw / 2, y + ch / 2 - 12, 16, C_ACCENT);
+                        gfx_text_c(&font_small, x + cw / 2, y + ch / 2 + 4, T("Ver categor\xc3\xad" "a"), C_TEXT);
+                        if (foc || hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+                        if (hov) { hstrip_sel[k] = i; home_row = r; }
+                        if (pin && ui_click(x, y, cw, ch)) { h_act = HA_STRIPALL; h_arg = k; }
+                    }
+                }
+            }
+            gfx_noclip();
+            row_edge(&hsc_t[r], y, ch, items * (cw + HROW_GAP) + 16, view);
+        }
+    }
+    {   /* smart tv: con el puntero, el borde de abajo baja a la fila siguiente y el de arriba sube a la anterior
+           (la pantalla se desplaza sola, una fila cada ~0,4 s) */
+        static u64 band_t = 0;
+        if (in_ptr.valid && nav_focus < 0 && (!band_t || ticks_to_millisecs(gettime() - band_t) >= 400)) {
+            int nr = home_srow;
+            if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H - 26) nr = home_row_step(home_srow, 1);
+            else if (in_ptr.y >= 78 && in_ptr.y < 78 + 36 && home_srow > 0) nr = home_row_step(home_srow, -1);
+            if (nr != home_srow) { home_srow = home_row = nr; home_anim = 1; band_t = gettime(); }
         }
     }
     if (in_ptr.valid && nflt) {   /* puntero en los bordes de la fila: desplazarla */
@@ -2362,7 +2446,7 @@ static u32 demo_tick(void) {
         else if (!strcmp(c, "canal")) { open_channel(NULL, a); if (chan.live > 0) start_watch(); }
         else if (!strcmp(c, "vivo")) { int k = atoi(a); if (k >= 0 && k < live.n) { kstream_t r = live.v[k]; open_channel(&r, r.slug); if (chan.live > 0) start_watch(); } }
         else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < vods.n) start_vod(k); else dlog("guion: sin VOD %d (n=%d)", k, vods.n); }
-        else if (!strcmp(c, "inicio")) { screen = SCR_HOME; home_row = 0; nav_focus = -1; }
+        else if (!strcmp(c, "inicio")) { screen = SCR_HOME; home_row = home_srow = 0; nav_focus = -1; }
         else if (!strcmp(c, "buscar")) {
             char err[220] = ""; snprintf(search_q, sizeof(search_q), "%s", a);
             klist_clear(&results); rsel = 0; rscroll = 0;
@@ -2378,6 +2462,40 @@ static u32 demo_tick(void) {
 }
 #endif
 /* ---------------------------------------------------------------- principal */
+/* abre una categoria del Inicio (la tira o la fila de categorias) como la de Explorar; sin id, filtra la fila */
+static void open_home_category(int ci) {   /* ci: indice en cats[] */
+    unsigned long id = catsid[ci] ? catsid[ci] : cat_id_by_name(cats[ci]);
+    if (!id) { cat_sel = ci + 1; hcat = ci + 1; sel = 0; hsc_t[0] = 0; home_row = home_srow = 0; rebuild_filter(); return; }
+    kc_category c; memset(&c, 0, sizeof c);
+    c.id = id; snprintf(c.name, sizeof c.name, "%s", cats[ci]); snprintf(c.art, sizeof c.art, "%s", catsart[ci]);
+    active_category = c; cat_sel = sel = scroll = scroll_t = 0; screen = SCR_LIVE; load_live(1);
+}
+static void load_strip(int k) {
+    char err[220] = "", after[256] = ""; int more = 0, r;
+    snprintf(hstrip_name[k], sizeof hstrip_name[k], "%s", cats[k]);
+    klist_clear(&hstrip[k]);
+    unsigned long id = catsid[k] ? catsid[k] : cat_id_by_name(cats[k]);
+    hstrip_id[k] = id;
+    if (!id) { hstrip_state[k] = 0; hstrip_next[k] = gettime() + secs_to_ticks(3); return; }   /* el catalogo todavia no llego: reintentar */
+    ui_backdrop_suspend(1);
+    sui_busy("KickWii", T("Cargando categor\xc3\xad" "a..."));
+    BUSY(r = kw_category_live(id, after, sizeof after, &hstrip[k], &more, err, sizeof err));
+    sui_busy_end();
+    ui_backdrop_suspend(0);
+    if (r < 0) { hstrip_state[k] = -1; hstrip_next[k] = 0; klist_clear(&hstrip[k]); LOG("tira %s: %s", cats[k], err); return; }
+    {   /* sin los ocultos por el filtro; solo STRIP_N */
+        klist_t *L = &hstrip[k]; int i, o = 0;
+        for (i = 0; i < L->n; i++) {
+            if (hidden_by_filter(&L->v[i])) continue;
+            if (o != i) L->v[o] = L->v[i];
+            snprintf(L->v[o].catart, sizeof L->v[o].catart, "%s", catsart[k]);
+            o++;
+        }
+        L->n = o < STRIP_N ? o : STRIP_N;
+    }
+    hstrip_state[k] = 1; hstrip_sel[k] = 0; hsc[2 + k] = hsc_t[2 + k] = 0;
+    LOG("tira %s (id %lu): %d directos", cats[k], id, hstrip[k].n);
+}
 static int last_px = -1, last_py = -1, last_pv = 0, last_screen = -1;
 static u64 last_full = 0;
 
@@ -2577,7 +2695,7 @@ int main(int argc, char **argv) {
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
         {   /* smart tv: al cambiar de pantalla o de destacado se sueltan las miniaturas que ya no se ven */
-            static int trim_sig = -1; int sg = screen * 4096 + (screen == SCR_HOME ? sel : 0);
+            static int trim_sig = -1; int sg = screen * 65536 + (screen == SCR_HOME ? sel * 8 + home_srow : 0);
             if (sg != trim_sig) { trim_sig = sg; thumbs_trim(3u << 20); }
         }
         if (screen == SCR_FOLLOW && screen != last_screen && (!fol_loaded || follow_changed())) load_follows();
@@ -2589,6 +2707,9 @@ int main(int argc, char **argv) {
         else if(screen==SCR_CLIPS){ui_set_backdrop(draw_clips);draw_clips();}
         else if(screen==SCR_VODS){ui_set_backdrop(draw_vods);draw_vods();}
         else { ui_set_backdrop(draw_channel); draw_channel(); }
+#ifdef KTV_DEMO
+        { static int ls = -1; if (screen != ls) { dlog("DBG pantalla %d -> %d srow=%d hv=%d", ls, screen, home_srow, hv); ls = screen; } }
+#endif
         ui_present();
         last_full = now; last_px = in_ptr.x; last_py = in_ptr.y; last_pv = in_ptr.valid; last_screen = screen;
         if (UI.consumed) d &= ~WPAD_BUTTON_A;
@@ -2614,7 +2735,7 @@ int main(int argc, char **argv) {
         }
         if(tb==TB_BROWSE || (plus_go&&screen!=SCR_CLIPS&&screen!=SCR_VODS)){browse_enter();continue;}
         if(rec_pick>=0){kstream_t r=live.v[rec_pick];open_channel(&r,r.slug);continue;}
-        if (tb == TB_HOME) { screen = SCR_HOME; home_row = 0; if(active_category.id){memset(&active_category,0,sizeof(active_category));load_live(1);} continue; }
+        if (tb == TB_HOME) { screen = SCR_HOME; home_row = home_srow = 0; if(active_category.id){memset(&active_category,0,sizeof(active_category));load_live(1);} continue; }
         if (tb == TB_LIVE) { screen = SCR_LIVE; if(active_category.id){memset(&active_category,0,sizeof(active_category));load_live(1);} continue; }
         if (tb == TB_FOLLOW) { screen = SCR_FOLLOW; continue; }
         if (tb == TB_SEARCH || ((d & WPAD_BUTTON_1)&&screen!=SCR_BROWSE)) { do_search(); continue; }
@@ -2628,14 +2749,30 @@ int main(int argc, char **argv) {
             case HA_MORE: load_live(0); continue;
             case HA_LANG: next_language(); load_live(1); continue;
             case HA_REFRESH: load_live(1); continue;
-            case HA_CAT: cat_sel = h_arg; hcat = h_arg; sel = 0; hsc_t[0] = 0; rebuild_filter(); continue;
+            case HA_CAT: if (h_arg == 0) { cat_sel = 0; hcat = 0; sel = 0; hsc_t[0] = 0; rebuild_filter(); } else open_home_category(h_arg - 1); continue;
             case HA_SETTINGS: settings(); continue;
+            case HA_STRIP: { int k = h_arg / 100, i = h_arg % 100; if (k < NSTRIP && i < hstrip[k].n) { kstream_t r = hstrip[k].v[i]; hstrip_sel[k] = i; open_channel(&r, r.slug); } continue; }
+            case HA_STRIPALL: if (h_arg < home_nstrips()) open_home_category(h_arg); continue;
             }
+#ifdef KTV_DEMO
+            { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d); lr = home_row; lh = h_act; } }
+#endif
+            if (strip_want >= 0) { int k = strip_want; strip_want = -1; if (k < home_nstrips()) load_strip(k); continue; }
             if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { if (in_ptr.virt) in_ptr.valid = 0; }
-            if (home_row == 1 && ncat <= 1) home_row = 0;
-            if (d & WPAD_BUTTON_UP) { if (home_row == 1) home_row = 0; else nav_focus = NV_HOME; }
-            else if ((d & WPAD_BUTTON_DOWN) && home_row == 0 && ncat > 1) home_row = 1;
-            if (home_row == 0 && ncards) {
+            if (!home_row_ok(home_row)) home_row = 0;
+            if (d & WPAD_BUTTON_UP) { if (home_row > 0) home_row = home_row_step(home_row, -1); else nav_focus = NV_HOME; }
+            else if (d & WPAD_BUTTON_DOWN) home_row = home_row_step(home_row, 1);
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) home_srow = home_row;
+            if (home_row >= 2) {
+                int k = home_row - 2, items = (hstrip_state[k] > 0 ? hstrip[k].n : 0) + 1;
+                if (hstrip_sel[k] >= items) hstrip_sel[k] = items - 1;
+                if (d & WPAD_BUTTON_LEFT)  hstrip_sel[k] = hstrip_sel[k] > 0 ? hstrip_sel[k] - 1 : 0;
+                if (d & WPAD_BUTTON_RIGHT) hstrip_sel[k] = hstrip_sel[k] < items - 1 ? hstrip_sel[k] + 1 : hstrip_sel[k];
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) {
+                    if (hstrip_state[k] > 0 && hstrip_sel[k] < hstrip[k].n) { kstream_t r = hstrip[k].v[hstrip_sel[k]]; open_channel(&r, r.slug); continue; }
+                    open_home_category(k); continue;
+                }
+            } else if (home_row == 0 && ncards) {
                 if (d & WPAD_BUTTON_LEFT)  sel = sel > 0 ? sel - 1 : 0;
                 if (d & WPAD_BUTTON_RIGHT) sel = sel < ncards - 1 ? sel + 1 : sel;
                 if ((d & WPAD_BUTTON_A) && !in_ptr.valid) {
@@ -2645,7 +2782,7 @@ int main(int argc, char **argv) {
             } else if (home_row == 1) {
                 if (d & WPAD_BUTTON_LEFT)  hcat = hcat > 0 ? hcat - 1 : 0;
                 if (d & WPAD_BUTTON_RIGHT) hcat = hcat < ncat - 1 ? hcat + 1 : hcat;
-                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) { cat_sel = hcat; sel = 0; hsc_t[0] = 0; rebuild_filter(); continue; }
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) { if (hcat == 0) { cat_sel = 0; sel = 0; hsc_t[0] = 0; rebuild_filter(); } else open_home_category(hcat - 1); continue; }
             }
             if (d & WPAD_BUTTON_2) load_live(1);
             if (minus_go) { next_language(); load_live(1); }
