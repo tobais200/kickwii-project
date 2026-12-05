@@ -831,10 +831,10 @@ static void draw_home(void) {
     if (sel >= ncards) sel = ncards ? ncards - 1 : 0;
     if (sel < 0) sel = 0;
     const kstream_t *f = sel < nflt ? filtered_stream(sel) : (nflt ? filtered_stream(nflt - 1) : NULL);
-    /* la fila principal (y su fondo grande) se dibuja con el foco en ella o en Categorias; mas abajo, en las
-     * tiras por categoria, no se dibuja ni se pide ninguna de sus imagenes (y se liberan al asentarse el scroll) */
+    /* las imagenes de la fila principal (miniaturas y fondo grande) solo se dibujan con el foco en esa fila;
+     * desde Categorias para abajo no se piden (y se liberan al asentarse el scroll); al volver se recargan */
     if (!home_row_ok(home_srow)) home_srow = 0;
-    int row0_vis = home_srow < 2;
+    int row0_vis = home_srow == 0;
     if (f && row0_vis) {
         char hd[768]; hd_thumb(f->thumb, hd, sizeof hd);
         const kimg_t *im = thumb_get(hd);
@@ -847,9 +847,9 @@ static void draw_home(void) {
     if (home_srow) { hv_t = home_row_bottom(home_srow) + 6 - (SCR_H - 26); if (hv_t < 0) hv_t = 0; }
     home_anim = ease(&hv, hv_t);
     int oy = -hv;
-    if (f && 62 + oy > 44) { int lw = live_badge(16, 62 + oy); view_badge(16 + lw + 6, 62 + oy, f->viewers); }
+    if (f && row0_vis && 62 + oy > 44) { int lw = live_badge(16, 62 + oy); view_badge(16 + lw + 6, 62 + oy, f->viewers); }
     int iy = 206 + oy;
-    if (f && iy > 44 && iy < SCR_H - 26 - 60) {
+    if (f && row0_vis && iy > 44 && iy < SCR_H - 26 - 60) {   /* avatar y datos del destacado: solo con la fila principal */
         avatar(f, f->avatar, 16, iy, 60, 1);
         text_bold(&font_title, 90, iy + 2, f->name, C_TEXT);
         char line[160];
@@ -859,7 +859,7 @@ static void draw_home(void) {
         gfx_text_fit(&font_small, 90, iy + 50, up, C_TEXT, W * 60 / 100);
     }
     /* puntos del carrusel */
-    if (nflt > 1 && 296 + oy > 44 && 296 + oy < SCR_H - 26) {
+    if (nflt > 1 && row0_vis && 296 + oy > 44 && 296 + oy < SCR_H - 26) {
         int nd = nflt < 7 ? nflt : 7, act = sel % nd, dx = W / 2 - (nd * 12 + 14) / 2, dy = 298 + oy;
         for (i = 0; i < nd; i++) {
             if (i == act) { gfx_rrect(dx, dy - 3, 24, 6, 3, C_ACCENT, 255); dx += 30; }
@@ -883,7 +883,17 @@ static void draw_home(void) {
         if (hsc_t[0] < 0) hsc_t[0] = 0;
         home_anim |= ease(&hsc[0], hsc_t[0]);
         gfx_clip(0, 44, W, SCR_H - 26 - 44);
-        /* fuera de la pantalla (scroll hacia abajo) no se dibuja ni se pide ninguna miniatura */
+        /* sin foco en la fila: solo paneles vacios con el nombre (sin imagenes); un clic vuelve a la fila */
+        for (i = 0; i < ncards && !row0_vis && y + ch + 20 > 44 && y < SCR_H - 26; i++) {
+            int x = MX + i * (cw + HROW_GAP) - hsc[0];
+            if (x + cw < 0 || x > W) continue;
+            int hov = pin && ui_hover(x, y, cw, ch);
+            gfx_rrect(x, y, cw, ch, 8, hov ? C_PANEL2 : C_PANEL, 255);
+            if (hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+            const kstream_t *s = i < nflt ? filtered_stream(i) : NULL;
+            if (s) gfx_text_fit(&font_small, x, y + ch + 4, s->name, C_FAINT, cw);
+            if (pin && ui_click(x, y, cw, ch + 20)) { if (i < nflt) sel = i; home_row = home_srow = 0; home_anim = 1; }
+        }
         for (i = 0; i < ncards && row0_vis && y + ch + 20 > 44 && y < SCR_H - 26; i++) {
             int x = MX + i * (cw + HROW_GAP) - hsc[0];
             if (x + cw < 0 || x > W) continue;
