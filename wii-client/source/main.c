@@ -1624,6 +1624,39 @@ static void draw_info_card(void) {
     if (c->cat[0]) { int cw = gfx_text_w(&font_small, c->cat) + 12; if (cw > w - 90) cw = w - 90; gfx_rrect(cx, y + 54, cw, 18, 4, 0x1A1C20, 255); gfx_text_fit(&font_small, cx + 6, y + 55, c->cat, C_ACCENT, cw - 10); cx += cw + 6; }
     if (c->lang[0] && cx + 40 < x + w) { int lw = gfx_text_w(&font_small, c->lang) + 12; gfx_rrect(cx, y + 54, lw, 18, 4, 0x1A1C20, 255); gfx_text(&font_small, cx + 6, y + 55, c->lang, C_TEXT); }
 }
+/* smart tv: con el chat abierto (sin pantalla completa) la tarjeta grande tapaba media imagen; en su
+   lugar una tira fina sobre el borde de abajo del video, con los mismos datos en una linea:
+   avatar, nombre, verificado, EN VIVO/VOD, espectadores, titulo, categoria e idioma (si entran). */
+#define STRIP_H 30
+static void draw_info_strip(void) {
+    const kstream_t *c = &pinfo;
+    char v[24], t[64];
+    int w = CHAT_X, y = SCR_H - BAND_H - STRIP_H, cy = y + STRIP_H / 2, x;
+    gfx_rect(0, y, w, STRIP_H, 0x0B0C0E);
+    gfx_rect(0, y, w, 1, 0x2A2D33);
+    gfx_video_mask_rect(0, y, w, STRIP_H);
+    avatar(c, c->avatar, 10, y + 4, STRIP_H - 8, tp_state() == TP_PLAYING);
+    x = 10 + STRIP_H - 8 + 8;
+    int nmax = w * 30 / 100, nw = gfx_text_w(&font_bold, c->name); if (nw > nmax) nw = nmax;
+    gfx_text_fit(&font_bold, x, cy - font_bold.line_h / 2, c->name, C_TEXT, nw); gfx_text_fit(&font_bold, x + 1, cy - font_bold.line_h / 2, c->name, C_TEXT, nw);
+    x += nw + 6;
+    if (c->verified) { gfx_circle(x + 6, cy, 6, C_ACCENT, 255); gfx_icon(IC_OK, x + 6, cy, 8, C_DARK); x += 16; }
+    {
+        const char *lt = watching_media() ? (watching_vod ? T("VOD") : T("Clip")) : T("EN VIVO");
+        int lw = gfx_text_w(&font_small, lt) + 10;
+        gfx_rrect(x, cy - 8, lw, 16, 4, C_ACCENT, 255); text_bold(&font_small, x + 5, cy - 8, lt, C_DARK);
+        x += lw + 8;
+    }
+    fmt_k(c->viewers, v, sizeof v);
+    if (watching_media()) snprintf(t, sizeof t, T("%s vistas"), v); else snprintf(t, sizeof t, "%s", v);
+    gfx_icon(IC_USER, x + 5, cy, 10, C_DIM); x += 13;
+    gfx_text(&font_small, x, cy - font_small.line_h / 2, t, C_TEXT); x += gfx_text_w(&font_small, t) + 10;
+    /* derecha: categoria e idioma (chips chicos) */
+    int right = w - 8;
+    if (c->lang[0]) { int lw = gfx_text_w(&font_small, c->lang) + 10; if (right - lw > x + 120) { right -= lw; gfx_rrect(right, cy - 8, lw, 16, 4, 0x1A1C20, 255); gfx_text(&font_small, right + 5, cy - 8, c->lang, C_TEXT); right -= 4; } }
+    if (c->cat[0]) { int cw = gfx_text_w(&font_small, c->cat) + 10; if (cw > 130) cw = 130; if (right - cw > x + 90) { right -= cw; gfx_rrect(right, cy - 8, cw, 16, 4, 0x1A1C20, 255); gfx_text_fit(&font_small, right + 5, cy - 8, c->cat, C_ACCENT, cw - 8); right -= 6; } }
+    if (right - x > 30) gfx_text_fit(&font_small, x, cy - font_small.line_h / 2, c->title[0] ? c->title : T("(sin t\xc3\xadtulo)"), C_DIM, right - x - 4);
+}
 /* botones redondos (corazon = Seguir/Favorito, estrella = Suscribirse, globo = Escribir) */
 static int round_btn(int cx, int cy, int icon, const char *tip, int on) {
     int hov = ui_hover(cx - 15, cy - 15, 30, 30);
@@ -1888,7 +1921,7 @@ static int watch_frame(int input) {
             else if (tp_state() != TP_ERROR) { ui_spinner(cx, 230, 18); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
             else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
-        if (osd) draw_info_card();
+        if (osd) { if (chatm) draw_info_strip(); else draw_info_card(); }
         if (chatm) { draw_chat_panel(); last_chat_gen = g; }
         if (osd) draw_band();
         ui_draw_toast(SCR_H);
