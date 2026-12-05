@@ -209,7 +209,7 @@ u32 in_poll(void) {
         in_ptr.virt = 1;
     }
     if (!forced && wd && wd->ir.valid) in_ptr.virt = 0;
-#ifdef POLL_DEMO
+#if defined(POLL_DEMO) || defined(NO_IR)
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
 #endif
     if (vx < 0) vx = 0; if (vx >= SCR_W) vx = SCR_W-1;

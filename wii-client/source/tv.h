@@ -97,6 +97,9 @@ void sui_busy_end(void);
 u32  sui_list(const char *title, const char *help, char **items, int n, int *sel);
 u32  sui_text_view(const char *title, const char *help, const char *text);
 void sui_message(const char *title, const char *text);
+extern int sui_kb_side;                 /* smart tv: teclado acoplado a la izquierda (Buscar) */
+int  sui_kb_side_preview(const char *buf);
+int  ui_hint_bar(const char *const *it, int n);
 int sui_text_input_ex(const char*,const char*,char*,int,const char*,const char*);
 int  sui_text_input(const char *title, const char *hint, char *buf, int max);
 int  sui_confirm(const char *title, const char *text);
@@ -276,6 +279,7 @@ void thumbs_pause(int p);                 /* 1 = no bajar nada (video a pantalla
 const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide */
 const kimg_t *emote_get(const char *url);  /* cola de emotes del chat (tambien durante el video) */
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
+void thumbs_trim(u32 keep_bytes);         /* smart tv: soltar lo que no esta a la vista */
 int  thumbs_pending(void);
 void thumbs_frame(void);
 
