@@ -2153,7 +2153,7 @@ static int watch_frame(int input) {
             const kimg_t *th = thumb_get(pinfo.thumb);
             int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2, cx = chatm ? CHAT_X / 2 : SCR_W / 2;
             if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, vy, SCR_W, vh); gfx_rect_a(0, vy, SCR_W, vh, 0, 150); }
-            if (tp_state() == TP_PLAYING && !tp_has_video()) { gfx_text_c(&font_bold, cx, 230, T("Solo audio"), C_DIM); draw_vu(cx - 120, 260, 240, 14); }
+            if (tp_state() == TP_PLAYING && !tp_has_video() && !tp_waiting()) { gfx_text_c(&font_bold, cx, 230, T("Solo audio"), C_DIM); draw_vu(cx - 120, 260, 240, 14); }
             else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
                 else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, cx, 230, 30, C_DIM); text_bold(&font_bold, cx - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
                 else draw_wait_pill(chatm); }   /* smart tv: indicador bien visible aunque no haya miniatura */

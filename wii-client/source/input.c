@@ -192,7 +192,10 @@ u32 in_poll(void) {
          * pierden el IR cerca del borde superior: sin esto la banda de scroll de arriba se frenaba tras una fila) */
         int irv = !forced && wd && wd->ir.valid;
         if (irv || forced) { ir_edge = 0; ir_was = 1; }
-        else if (ir_was) { ir_was = 0; ir_edge = vy < 114 ? -1 : vy >= SCR_H - 60 ? 1 : 0; ir_edge_t = now; }
+        else if (ir_was) {   /* solo si salio por arriba / abajo lejos de los laterales (esquinas y costados no cuentan) */
+            int mid = vx >= 48 && vx < SCR_W - 48;
+            ir_was = 0; ir_edge = !mid ? 0 : vy < 100 ? -1 : vy >= SCR_H - 60 ? 1 : 0; ir_edge_t = now;
+        }
         if (d) ir_edge = 0;   /* cualquier boton corta el scroll por borde */
     }
     if (forced) {
@@ -230,6 +233,11 @@ u32 in_poll(void) {
             } else if (dp_hide && (fabsf(vx - hx) > 16 || fabsf(vy - hy) > 16)) dp_hide = 0;
             if (dp_hide) in_ptr.valid = 0;
         } else if (!(wd && wd->ir.valid)) dp_hide = 0;
+    }
+    /* smart tv: con el IR perdido, la cruceta gana: el puntero virtual (stick) vuelve al centro y se oculta, asi
+     * no queda en un borde scrolleando la pantalla (en Dolphin las flechas tambien mueven el stick del mando GC) */
+    if (!forced && !(wd && wd->ir.valid) && (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT))) {
+        vx = SCR_W / 2; vy = SCR_H / 2; in_ptr.valid = 0; in_ptr.idle = 0;
     }
 #if defined(POLL_DEMO) || defined(NO_IR)
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
