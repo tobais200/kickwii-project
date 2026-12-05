@@ -102,6 +102,7 @@ extern int sui_kb_side;                 /* smart tv: teclado acoplado a la izqui
 int  sui_kb_side_preview(const char *buf);
 extern int sui_kb_side_exit;             /* smart tv: el teclado de Buscar se cerro para ir al contenido (1 puntero+A, 2 cruceta) */
 int  ui_hint_bar(const char *const *it, int n);
+extern int ui_hint_hot, ui_hint_x0;   /* x0: donde empiezan los botones */   /* el puntero estaba sobre un boton de la barra de ayuda (ultimo dibujo) */
 int sui_text_input_ex(const char*,const char*,char*,int,const char*,const char*);
 int  sui_text_input(const char *title, const char *hint, char *buf, int max);
 int  sui_confirm(const char *title, const char *text);
@@ -300,6 +301,7 @@ typedef struct {
 void  tp_init(void);
 /* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
 int    tp_paused(void);
+int    tp_waiting(void);       /* abriendo/buscando: aun sin el primer cuadro nuevo (smart tv: indicador sobre el video) */
 void   tp_pause(int on);
 double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
 void   tp_go_live(void);

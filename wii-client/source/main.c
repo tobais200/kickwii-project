@@ -571,6 +571,7 @@ static int nav_tab(void) {
     return -1;
 }
 static void stv_logo(int x, int y) { text_bold(&font_title, x, y, "KickWii", C_ACCENT); }
+static int tb_hot = 0;   /* el puntero estaba sobre un boton de la barra superior (ultimo dibujo) */
 static int topbar(void) {
     int act = TB_NONE, i, tot = 0, w[NV_N];
     const char *lab[NV_N] = { NULL, T("Inicio"), T("Categor\xc3\xad" "as"), T("En vivo"), T("Seguidos") };
@@ -612,6 +613,7 @@ static int topbar(void) {
         gfx_icon(IC_MENU, mx + 16, ay + 16, 14, hov ? C_TEXT : C_DIM);
         if (ui_click(mx, ay, 32, 32)) act = TB_SETTINGS;
     }
+    tb_hot = ui_hover(8, 6, 110, 36) || ui_hover(px, py, tot + 8, ph) || ui_hover(ax - 38, ay, 70, 32);
     return act;
 }
 
@@ -993,8 +995,10 @@ static void draw_home(void) {
         static u64 band_t = 0;
         if (in_ptr.valid && nav_focus < 0 && (!band_t || ticks_to_millisecs(gettime() - band_t) >= 400)) {
             int nr = home_srow;
-            if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H - 26) nr = home_row_step(home_srow, 1);
-            else if (in_ptr.y >= 78 && in_ptr.y < 78 + 36 && home_srow > 0) nr = home_row_step(home_srow, -1);
+            /* bandas de scroll: abajo desde 34 px sobre la barra de ayuda hasta el borde (SCR_H), arriba desde el borde
+             * (y = 0) hasta y = 114; sobre los botones de la barra de ayuda / superior no se scrollea (sus clics siguen igual) */
+            if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H && !(in_ptr.y >= SCR_H - 26 && (ui_hint_hot || in_ptr.x >= ui_hint_x0))) nr = home_row_step(home_srow, 1);
+            else if (in_ptr.y >= 0 && in_ptr.y < 78 + 36 && home_srow > 0 && !(in_ptr.y < 44 && tb_hot)) nr = home_row_step(home_srow, -1);
             if (nr != home_srow) { home_srow = home_row = nr; home_anim = 1; band_t = gettime(); }
         }
     }
@@ -2107,9 +2111,23 @@ static void anim_strain_update(void) {
         chat_anim_freeze(0); dlog("chat: emotes animados otra vez");
     }
 }
+/* smart tv: indicador "Cargando / Buscando..." centrado sobre el video (el video no se dibuja debajo) */
+static void draw_wait_pill(int chatm) {
+    const char *st = tp_status();
+    int cx = chatm ? CHAT_X / 2 : SCR_W / 2, w = gfx_text_w(&font_bold, st) + 76, h = 52, x = cx - w / 2, y = SCR_H / 2 - h / 2 - 10;
+    if (w < 200) { w = 200; x = cx - w / 2; }
+    gfx_rrect(x, y, w, h, 14, 0x000000, 215);
+    gfx_rframe(x, y, w, h, 14, 1, 0x2A2D33, 255);
+    gfx_video_mask_rect(x, y, w, h);
+    ui_spinner(x + 30, y + h / 2, 13);
+    text_bold(&font_bold, x + 54, y + (h - font_bold.line_h) / 2, st, C_TEXT);
+}
 static int watch_frame(int input) {
     const tv_pic_t *pic = curpic;
     int has = pic && tp_has_video();
+    int wait = has && tp_waiting();
+    static int wait_was = 0;
+    if (wait != wait_was) { wait_was = wait; input = 1; dlog("player: indicador de carga %s", wait ? "visible" : "oculto (primer cuadro nuevo)"); }
     if (fs_details_was != watch_details) { fs_details_was = watch_details; fs_last_pic = NULL; fs_last_osd = 0; fs_osd_was = -1; input = 1; }
     int chatm = watch_details && !watching_media();
     int osd = chatm || ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();   /* en pausa los controles quedan a la vista */
@@ -2119,6 +2137,7 @@ static int watch_frame(int input) {
     if (!has) dirty = input || ms >= 33 || osd != fs_osd_was;
     else if (chatm) dirty = input || osd != fs_osd_was || (g != last_chat_gen && ms >= 250) || ms >= 1000;
     else dirty = input || osd != fs_osd_was || (osd && ms >= 250);
+    if (wait && ms >= 80) dirty = 1;   /* el spinner gira */
     if (dirty) {
         gfx_clear(0x000000);
         gfx_video_mask_clear();
@@ -2127,12 +2146,13 @@ static int watch_frame(int input) {
             int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2, cx = chatm ? CHAT_X / 2 : SCR_W / 2;
             if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, vy, SCR_W, vh); gfx_rect_a(0, vy, SCR_W, vh, 0, 150); }
             if (tp_state() == TP_PLAYING && !tp_has_video()) { gfx_text_c(&font_bold, cx, 230, T("Solo audio"), C_DIM); draw_vu(cx - 120, 260, 240, 14); }
-            else if (tp_state() != TP_ERROR) { if (tp_paused()) gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); else ui_spinner(cx, 230, 18); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
+            else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); } else draw_wait_pill(chatm); }   /* smart tv: indicador bien visible aunque no haya miniatura */
             else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
         if (osd) { if (chatm) draw_info_strip(); else draw_info_card(); }
         if (chatm) { draw_chat_panel(); last_chat_gen = g; }
         if (osd) draw_band();
+        if (wait) draw_wait_pill(chatm);
         ui_draw_toast(SCR_H);
         gfx_ui_cache_rows(0, SCR_H);
         fs_last_osd = now;
@@ -2146,6 +2166,7 @@ static int watch_frame(int input) {
     if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
     if (!has) { memset(rowsrc, 2, sizeof(rowsrc)); gfx_composite(NULL, 0, 0, 0, 0, rowsrc); return 1; }
     if (osd) { memset(rowsrc, 1, SCR_H - BAND_H); memset(rowsrc + SCR_H - BAND_H, 2, BAND_H); }
+    else if (wait) memset(rowsrc, 1, sizeof(rowsrc));   /* lienzo (con el indicador enmascarado) + video */
     else { memset(rowsrc, 0, sizeof(rowsrc)); gfx_video_mask_clear(); }
     gfx_composite(pic, 0, 0, SCR_W, SCR_H, rowsrc);
     return 1;
@@ -2774,7 +2795,7 @@ int main(int argc, char **argv) {
             case HA_STRIPALL: if (h_arg < home_nstrips()) open_home_category(h_arg); continue;
             }
 #ifdef KTV_DEMO
-            { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d); lr = home_row; lh = h_act; } }
+            { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x ayuda_x0=%d", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d, ui_hint_x0); lr = home_row; lh = h_act; } }
 #endif
             if (strip_want >= 0) { int k = strip_want; strip_want = -1; if (k < home_nstrips()) load_strip(k); continue; }
             if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { if (in_ptr.virt) in_ptr.valid = 0; }

@@ -403,15 +403,19 @@ int sui_kb_side_preview(const char *buf) {
 }
 /* barra inferior de ayuda estilo Smart TV: (glifo, texto) por par, alineada a la derecha.
  * Cada ayuda tambien se puede tocar con el puntero; devuelve su indice o -1. */
+int ui_hint_hot = 0, ui_hint_x0 = 0;
 int ui_hint_bar(const char *const *it, int n) {
     int y = SCR_H - 26, i, tot = 0, hit = -1;
+    ui_hint_hot = 0;
     gfx_rect(0, y, SCR_W, 26, 0x000000);
     for (i = 0; i < n; i++) tot += 22 + gfx_text_w(&font_small, it[2 * i + 1]) + 18;
     int x = SCR_W - 12 - tot;
     if (x < 8) x = 8;
+    ui_hint_x0 = x - 4;
     for (i = 0; i < n; i++) {
         int lw = gfx_text_w(&font_small, it[2 * i + 1]), w = 22 + lw;
         int hov = ui_hover(x - 4, y, w + 8, 26);
+        if (hov) ui_hint_hot = 1;
         gfx_ring(x + 8, y + 13, 9, 1, hov ? C_ACCENT : C_DIM, 255);
         if (it[2 * i][0] == 1 || it[2 * i][0] == 2) {   /* smart tv: flecha de la cruceta (arriba / abajo) */
             u32 c = hov ? C_ACCENT : C_TEXT; int cx = x + 8, cy = y + 13;
