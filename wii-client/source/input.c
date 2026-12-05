@@ -21,7 +21,7 @@ static u32 rep_btn = 0;
 static u64 rep_t0 = 0, rep_last = 0;
 in_ptr_t in_ptr = { 320, 240, 0, 0, 0, 0 };
 static float vx = 320, vy = 240;
-static int ir_edge = 0, ir_was = 0; static u64 ir_edge_t = 0;
+static int ir_edge = 0, ir_was = 0; static u64 ir_edge_t = 0; static float ir_lx = 320;
 static u64 vlast = 0;
 static int forced = 0;
 
@@ -191,10 +191,15 @@ u32 in_poll(void) {
     {   /* smart tv: recordar si el IR se perdio saliendo por el borde de arriba o de abajo (Dolphin y el Wiimote
          * pierden el IR cerca del borde superior: sin esto la banda de scroll de arriba se frenaba tras una fila) */
         int irv = !forced && wd && wd->ir.valid;
-        if (irv || forced) { ir_edge = 0; ir_was = 1; }
-        else if (ir_was) {   /* solo si salio por arriba / abajo lejos de los laterales (esquinas y costados no cuentan) */
-            int mid = vx >= 48 && vx < SCR_W - 48;
+        if (irv || forced) { ir_edge = 0; ir_was = 1; ir_lx = forced ? 320 : wd->ir.x; }
+        else if (ir_was) {   /* solo si salio por arriba / abajo lejos de los laterales (esquinas y costados no cuentan).
+             * El margen se mide en el IR crudo (0..640 del XFB), igual en 4:3 y 16:9 y simetrico: en Dolphin el IR
+             * no pasa de x~582, asi que un margen en el lienzo de 854 no llegaba a la esquina derecha. */
+            int mid = ir_lx >= 100 && ir_lx <= FB_W - 100;
             ir_was = 0; ir_edge = !mid ? 0 : vy < 100 ? -1 : vy >= SCR_H - 60 ? 1 : 0; ir_edge_t = now;
+#ifdef KTV_DEMO
+            dlog("DBG borde: IR perdido en ir.x=%.0f vy=%.0f -> borde=%d", ir_lx, vy, ir_edge);
+#endif
         }
         if (d) ir_edge = 0;   /* cualquier boton corta el scroll por borde */
     }
