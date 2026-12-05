@@ -784,6 +784,16 @@ static int h_act = HA_NONE, h_arg = 0;
 /* ---------------------------------------------------------------- Inicio: destacado + filas */
 static int home_row = 0, hcat = 0, hsc[2] = { 0, 0 }, hsc_t[2] = { 0, 0 }, hv = 0, hv_t = 0;
 static int home_anim = 0;   /* 1 mientras algo se desliza: redibujar */
+/* smart tv: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
+static void row_edge(int *t, int y, int h, int content, int view) {
+    int max = content - view; if (max < 0) max = 0;
+    if (*t > max) *t = max;
+    if (max > 0 && *t < max) { gfx_rrect(SCR_W - 30, y + h / 2 - 15, 24, 30, 6, C_PANEL2, 235); gfx_icon(IC_PLAY, SCR_W - 17, y + h / 2, 12, C_ACCENT); }
+    if (*t > 0) { gfx_rrect(6, y + h / 2 - 15, 24, 30, 6, C_PANEL2, 235); gfx_icon(IC_BACK, 18, y + h / 2, 12, C_ACCENT); }
+    if (!in_ptr.valid) return;
+    if (ui_hover(SCR_W - 28, y, 28, h) && *t < max) { *t += 10; if (*t > max) *t = max; home_anim = 1; }
+    if (ui_hover(0, y, 26, h) && *t > 0) { *t -= 10; if (*t < 0) *t = 0; home_anim = 1; }
+}
 #define HROW_CW (gfx_widescreen() ? 150 : 136)
 #define HROW_CH (HROW_CW * 9 / 16)
 #define HCAT_CW (gfx_widescreen() ? 100 : 92)
@@ -884,10 +894,11 @@ static void draw_home(void) {
                 if (x + cw < 0 || x > W) continue;
                 int foc = home_row == 1 && i == hcat && !in_ptr.valid && nav_focus < 0;
                 int hov = cat_card(i ? cats[i - 1] : T("Todas"), i ? catsart[i - 1] : "", x, y, cw, ch, foc, cat_sel == i);
-                if (hov && in_ptr.valid) { hcat = i; }
+                if (hov && in_ptr.valid) { hcat = i; home_row = 1; }
                 if (ui_click(x, y, cw, ch)) { h_act = HA_CAT; h_arg = i; }
             }
             gfx_noclip();
+            row_edge(&hsc_t[1], y, ch, n * (cw + HROW_GAP) + 16, view);
         }
     }
     if (in_ptr.valid && nflt) {   /* puntero en los bordes de la fila: desplazarla */
@@ -1088,8 +1099,10 @@ static void draw_follow(void) {
     if (!nfl) gfx_text(&font_small, MX, y0 + 8, fol_loaded ? (nfol ? T("Ninguno de tus favoritos est\xc3\xa1 en vivo ahora.") : T("Todav\xc3\xad" "a no hay favoritos. Abr\xc3\xad un canal > Seguir > Guardar favorito SD.")) : T("Cargando..."), C_DIM);
     {
         int fx = fsel[0] * (lw + 14);
-        if (fx < fsc_t[0]) fsc_t[0] = fx;
-        if (fx + lw > fsc_t[0] + view - 16) fsc_t[0] = fx + lw - view + 16;
+        if (!in_ptr.valid) {   /* cruceta: la tarjeta enfocada siempre a la vista (con puntero manda row_edge) */
+            if (fx < fsc_t[0]) fsc_t[0] = fx;
+            if (fx + lw > fsc_t[0] + view - 16) fsc_t[0] = fx + lw - view + 16;
+        }
         home_anim = ease(&fsc[0], fsc_t[0]);
         gfx_clip(0, 50, W, SCR_H - 76);
         for (i = 0; i < nfl; i++) {
@@ -1103,25 +1116,33 @@ static void draw_follow(void) {
             text_bold(&font_bold, x + 52, y0 + lh - 44, s->name, C_TEXT);
             gfx_text_fit(&font_small, x + 52, y0 + lh - 24, s->title, C_DIM, lw - 60);
             if (foc || hov) gfx_rframe(x - 3, y0 - 3, lw + 6, lh + 6, 10, 3, C_ACCENT, 255);
+            if (hov && in_ptr.valid) { frow = 0; fsel[0] = i; }
             if (ui_click(x, y0, lw, lh)) { fol_act = 1; fol_arg = i; }
         }
         gfx_noclip();
+        row_edge(&fsc_t[0], y0, lh, nfl * (lw + 14) + 16, view);
     }
     /* fila 1: categorias */
     int cy = y0 + lh + 32, cw = wide ? 120 : 104, chh = wide ? 86 : 76;
     row_title(MX, cy - 24, T("Categor\xc3\xad" "as"), "");
     {
         int fx = fsel[1] * (cw + 12);
-        if (fx < fsc_t[1]) fsc_t[1] = fx;
-        if (fx + cw > fsc_t[1] + view - 16) fsc_t[1] = fx + cw - view + 16;
+        if (!in_ptr.valid) {
+            if (fx < fsc_t[1]) fsc_t[1] = fx;
+            if (fx + cw > fsc_t[1] + view - 16) fsc_t[1] = fx + cw - view + 16;
+        }
         home_anim |= ease(&fsc[1], fsc_t[1]);
+        gfx_clip(0, cy - 4, W, chh + 8);
         for (i = 0; i < nfcat; i++) {
             int x = MX + i * (cw + 12) - fsc[1];
             if (x + cw < 0 || x > W) continue;
             int foc = frow == 1 && fsel[1] == i && !in_ptr.valid && nav_focus < 0;
-            cat_card(fcats[i], fcatsart[i], x, cy, cw, chh, foc, 0);
+            int hov = cat_card(fcats[i], fcatsart[i], x, cy, cw, chh, foc, 0);
+            if (hov && in_ptr.valid) { frow = 1; fsel[1] = i; }
             if (ui_click(x, cy, cw, chh)) { fol_act = 2; fol_arg = i; }
         }
+        gfx_noclip();
+        row_edge(&fsc_t[1], cy, chh, nfcat * (cw + 12) + 16, view);
     }
     /* fila 2: desconectados (avatares redondos) */
     int oy = cy + chh + 30, d = wide ? 54 : 50, step = d + (wide ? 34 : 24);
@@ -1129,8 +1150,10 @@ static void draw_follow(void) {
     row_title(MX, oy - 22, T("Canales desconectados"), "");
     {
         int fx = fsel[2] * step;
-        if (fx < fsc_t[2]) fsc_t[2] = fx;
-        if (fx + step > fsc_t[2] + ow) fsc_t[2] = fx + step - ow;
+        if (!in_ptr.valid) {
+            if (fx < fsc_t[2]) fsc_t[2] = fx;
+            if (fx + step > fsc_t[2] + ow) fsc_t[2] = fx + step - ow;
+        }
         home_anim |= ease(&fsc[2], fsc_t[2]);
         gfx_clip(0, oy - 4, MX + ow, d + 30);
         for (i = 0; i < nfo; i++) {
@@ -1142,6 +1165,7 @@ static void draw_follow(void) {
             avatar(s, s->avatar, x, oy, d, 0);
             int nw = gfx_text_w(&font_small, s->name); if (nw > step - 4) nw = step - 4;
             gfx_text_fit(&font_small, cxl + (step - nw) / 2, oy + d + 3, s->name, foc || hov ? C_TEXT : C_DIM, step - 4);
+            if (hov && in_ptr.valid) { frow = 2; fsel[2] = i; }
             if (ui_click(x, oy, d, d + 18)) { fol_act = 3; fol_arg = i; }
         }
         gfx_noclip();
@@ -1199,7 +1223,7 @@ static void draw_search(void) {
     if (rscroll < 0) rscroll = 0;
     for (i = 0; i < vis && rscroll + i < n; i++) {
         int k = rscroll + i, x = rx + i * step + (step - d) / 2;
-        int foc = k == rsel && !in_ptr.valid && nav_focus < 0, hov = ui_hover(x - 8, y - 4, d + 16, d + 52);
+        int foc = k == rsel && !in_ptr.valid && nav_focus < 0 && !s_typing, hov = ui_hover(x - 8, y - 4, d + 16, d + 52);
         if (extra && k == 0) {
             if (foc || hov) gfx_circle(x + d / 2, y + d / 2, d / 2 + 4, C_ACCENT, 255);
             gfx_circle(x + d / 2, y + d / 2, d / 2, C_PANEL2, 255);
@@ -1230,7 +1254,7 @@ static void draw_search(void) {
         int first = rsel >= n ? (rsel - n) - 2 : 0; if (first < 0) first = 0;
         for (i = 0; i < 3 && first + i < nsrow; i++) {
             int k = first + i, x = rx + i * (cw + 12);
-            int foc = rsel == n + k && !in_ptr.valid && nav_focus < 0;
+            int foc = rsel == n + k && !in_ptr.valid && nav_focus < 0 && !s_typing;   /* con el teclado activo el foco es del teclado */
             int hov = wide_card(srow[k], x, ly, cw, chh, foc, 0);
             live_badge(x + 6, ly + 6);
             gfx_text_fit(&font_small, x, ly + chh + 4, srow[k]->name, foc || hov ? C_TEXT : C_DIM, cw);
@@ -1258,6 +1282,10 @@ static void do_search(void) {
     ui_set_backdrop(draw_search);
     int ok = sui_text_input(T("Buscar en Kick"), T("Escrib\xc3\xad el nombre de un canal o su slug (kick.com/slug). +: buscar"), q, sizeof(q) - 1);
     s_typing = 0; sui_kb_side = 0;
+    {   /* smart tv: se salio del teclado hacia el contenido (sin buscar) */
+        int ex = sui_kb_side_exit; sui_kb_side_exit = 0;
+        if (ex) { screen = SCR_SEARCH; if (ex == 2) rsel = 0; else in_inject_btn(WPAD_BUTTON_A); return; }
+    }
     char *p = q; while (*p == ' ') p++;
     int n = strlen(p); while (n && p[n - 1] == ' ') p[--n] = 0;
     if (!ok || !*p) { if (!search_q[0] && back != SCR_SEARCH) screen = back; return; }
@@ -2421,6 +2449,7 @@ int main(int argc, char **argv) {
         } else if (screen == SCR_SEARCH) {
             int extra = search_extra(), n = results.n + extra, tot;
             search_rows(); tot = n + nsrow;
+            if ((d & WPAD_BUTTON_LEFT) && rsel == 0 && !in_ptr.valid) { do_search(); continue; }   /* smart tv: Izquierda vuelve al teclado */
             if ((d & WPAD_BUTTON_UP) && rsel == 0) { nav_focus = NV_SEARCH; d &= ~WPAD_BUTTON_UP; if (in_ptr.virt) in_ptr.valid = 0; }
             if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_LEFT)) { if (rsel > 0) rsel--; if (in_ptr.virt) in_ptr.valid = 0; }
             if (d & (WPAD_BUTTON_DOWN | WPAD_BUTTON_RIGHT)) { if (rsel < tot - 1) rsel++; if (in_ptr.virt) in_ptr.valid = 0; }

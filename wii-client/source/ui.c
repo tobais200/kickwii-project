@@ -356,6 +356,7 @@ static void kbl(const char *fmt, ...) {
  * Mismas teclas y mismos botones (A tecla, B borrar, + buscar, - cancelar, cruceta, teclado USB);
  * solo cambia la disposicion: 6 columnas a-z/0-9 y las teclas especiales en dos filas. */
 int sui_kb_side = 0;
+int sui_kb_side_exit = 0;
 #define KB_SIDE_ROWS 7
 static const char *kb_row_any(int side, int row) {
     static const char *sd_en[KB_SIDE_ROWS] = { "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz1234", "567890", "-_.'@#" };
@@ -470,6 +471,8 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
     for (k = 0; k < K_NSPECIAL; k++) spy[k] = sy;
     if (side) { kb_side_geom(&px, &py, &pw, &ph, &fx, &fy, &fw, &fh, &kw, &kh, &gap, &kx0, &ky0, spx, swd, spy); spy_max = spy[K_OK]; sy = spy[K_SPACE]; r = 0; }
     int need_full = 1, have_snap = 0;
+    unsigned th_gen = thumbs_ready_gen(); u64 th_t = 0;   /* smart tv: fondo de Buscar con imagenes que llegan despues */
+    if (side) sui_kb_side_exit = 0;
     unsigned char kst[64];
     unsigned kb_hash = 0; int kb_phase = -1, pcx = -1000, pcy = -1000, pcv = 0, pshift = 0, paccent = 0;
     memset(kst, 0xFF, sizeof kst);
@@ -504,6 +507,16 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
             }
         }
         if (d & WPAD_BUTTON_HOME) done = 0;
+        if (side) {   /* las miniaturas/avatares del fondo (Directos destacados) llegan despues: redibujar la capa fija */
+            unsigned g = thumbs_ready_gen(); u64 tn = gettime();
+            if (g != th_gen && (!th_t || ticks_to_millisecs(tn - th_t) >= 300)) { th_gen = g; th_t = tn; need_full = 1; }
+            /* puntero sobre el contenido de la derecha: redibujar el fondo para que se vea el marco de hover */
+            static int out_was = 0, ox = -1000, oy = -1000; static u64 out_t = 0;
+            int out = in_ptr.valid && (in_ptr.x >= px + pw + 14 || in_ptr.y < py - 8);
+            if ((out != out_was || (out && (abs(in_ptr.x - ox) + abs(in_ptr.y - oy) >= 4))) && (!out_t || ticks_to_millisecs(tn - out_t) >= 120)) {
+                out_was = out; ox = in_ptr.x; oy = in_ptr.y; out_t = tn; need_full = 1;
+            }
+        }
         if (d & WPAD_BUTTON_UP)    r = (r + KR) % (KR + 1);
         if (d & WPAD_BUTTON_DOWN)  r = (r + 1) % (KR + 1);
         int has_emo = sui_kb_emote_hook != NULL, nsp = has_emo ? K_NSPECIAL : K_EMOTE;
@@ -511,6 +524,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         int cols = (r == KR) ? nsp : KC;
         if (c >= cols) c = cols - 1;
         if (d & WPAD_BUTTON_LEFT)  do { c = (c + cols - 1) % cols; } while (r == KR && c == K_ACCENT && !kb_has_accent());
+        if ((d & WPAD_BUTTON_RIGHT) && side && r < KR && c == cols - 1) { sui_kb_side_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* smart tv: Derecha desde la ultima columna -> canales / destacados */
         if (d & WPAD_BUTTON_RIGHT) do { c = (c + 1) % cols; } while (r == KR && c == K_ACCENT && !kb_has_accent());
         if (r == KR && c == K_ACCENT && !kb_has_accent()) c = (c + 1) % cols;
         if (d & WPAD_BUTTON_PLUS)  done = 1;
@@ -686,6 +700,11 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         }
 #endif
 
+        /* smart tv: A con el puntero fuera del teclado (canales, destacados, pestañas) cierra el teclado
+           y el clic pasa a la pantalla Buscar; antes escribia la tecla enfocada */
+        if (side && fire < 0 && (d & WPAD_BUTTON_A) && !UI.consumed && in_ptr.valid && (in_ptr.x >= px + pw + 14 || in_ptr.y < py - 8)) {
+            sui_kb_side_exit = 1; done = 0; d &= ~WPAD_BUTTON_A;
+        }
         if (fire < 0 && (d & WPAD_BUTTON_A) && !UI.consumed)
             fire = r < KR ? -2 : c;
         if (fire == -2) {
