@@ -831,7 +831,11 @@ static void draw_home(void) {
     if (sel >= ncards) sel = ncards ? ncards - 1 : 0;
     if (sel < 0) sel = 0;
     const kstream_t *f = sel < nflt ? filtered_stream(sel) : (nflt ? filtered_stream(nflt - 1) : NULL);
-    if (f) {
+    /* la fila principal (y su fondo grande) se dibuja con el foco en ella o en Categorias; mas abajo, en las
+     * tiras por categoria, no se dibuja ni se pide ninguna de sus imagenes (y se liberan al asentarse el scroll) */
+    if (!home_row_ok(home_srow)) home_srow = 0;
+    int row0_vis = home_srow < 2;
+    if (f && row0_vis) {
         char hd[768]; hd_thumb(f->thumb, hd, sizeof hd);
         const kimg_t *im = thumb_get(hd);
         if (!im) im = thumb_get(f->thumb);
@@ -879,7 +883,8 @@ static void draw_home(void) {
         if (hsc_t[0] < 0) hsc_t[0] = 0;
         home_anim |= ease(&hsc[0], hsc_t[0]);
         gfx_clip(0, 44, W, SCR_H - 26 - 44);
-        for (i = 0; i < ncards; i++) {
+        /* fuera de la pantalla (scroll hacia abajo) no se dibuja ni se pide ninguna miniatura */
+        for (i = 0; i < ncards && row0_vis && y + ch + 20 > 44 && y < SCR_H - 26; i++) {
             int x = MX + i * (cw + HROW_GAP) - hsc[0];
             if (x + cw < 0 || x > W) continue;
             int foc = home_row == 0 && i == sel && !in_ptr.valid && nav_focus < 0;
@@ -997,6 +1002,20 @@ static void draw_home(void) {
         int y = HROW0_Y + oy;
         if (ui_hover(W - 24, y, 24, HROW_CH) && hsc_t[0] < (nflt + 1) * (HROW_CW + HROW_GAP) - W + MX) { hsc_t[0] += 10; home_anim = 1; }
         if (ui_hover(0, y, 14, HROW_CH) && hsc_t[0] > 0) { hsc_t[0] -= 10; home_anim = 1; }
+    }
+    {   /* memoria: al terminar un scroll vertical se sueltan las miniaturas de las filas que quedaron
+         * fuera de la pantalla (la fila principal y su fondo incluidos); al volver se piden de nuevo */
+        static int settled_srow = 0, settle_n = 0;
+        if (home_anim || hv != hv_t) settle_n = 0;
+        else if (home_srow != settled_srow && ++settle_n >= 6) {
+            char m0[300], m1[300];
+            thumbs_mem(m0, sizeof m0);
+            thumbs_trim(0);
+            thumbs_mem(m1, sizeof m1);
+            dlog("inicio: fila %d en pantalla, fila principal %s; miniaturas fuera de vista liberadas: antes [%.34s %s] despues [%.34s %s]",
+                 home_srow, row0_vis ? "visible" : "oculta (no se dibuja)", m0, strstr(m0, "mem2_free") ? strstr(m0, "mem2_free") : "", m1, strstr(m1, "mem2_free") ? strstr(m1, "mem2_free") : "");
+            settled_srow = home_srow; settle_n = 0;
+        }
     }
     int tb = topbar();
     if (tb) h_act = 100 + tb;
