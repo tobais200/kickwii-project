@@ -1,5 +1,21 @@
 # kickwii-project
-Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app.
+Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD, up to v1.3) or a Homebrew Channel app. Since v1.4 it has a Smart TV style 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
+
+## What's new in v1.4
+
+Smart TV style 16:9 interface, vWii / Wii mini compatibility and network handling. The Homebrew Channel app lives in `apps/KickWii-SmartTV/` (zip only, no WAD for v1.4).
+
+> **Not tested on real hardware yet:** the Wii U GamePad (VC inject), the USB LAN adapter on a Wii mini, and the vWii register handling (console detection and 16:9 output). These were only exercised in Dolphin, so please report what you see on a real console.
+
+- **New Smart TV style interface (16:9).** A pill-shaped top bar (search, Home, Categories, Live, Following), a featured channel at the top, a row of categories under the live channels, strips of live channels per main category (their thumbnails load on demand), a search screen with a side keyboard that follows the interface language, and a player with an overlay: a slim info strip and a bottom control band (pause, volume, progress bar, button hints). Everything can be done with the Wii Remote pointer or with the D-Pad; the buttons do the same actions as before. A loading/seeking indicator shows while a stream or VOD opens or seeks.
+- **Pointer edge scrolling (Home and Following).** Pointing at the bottom or top edge of the screen scrolls one row about every 0.4 s. If the Wii Remote loses the pointer while leaving through the top or bottom edge, the scroll keeps going (up to 8 s, or until you press a button). Leaving through a corner or diagonally does not scroll. Fast exits are handled too.
+- **VOD and clip seek bar.** Click or drag the progress bar to seek anywhere in the video (a time bubble shows the target), or press **1 / 2** to go back/forward **10 s**. Very long VODs (more than 2048 segments) are supported.
+- **vWii (Wii U) and Wii mini compatibility.** The app detects the console (Wii, vWii or Wii mini). On vWii the picture is set to 16:9 and restored on exit. **Needs IOS58**, which is part of System Menu 4.3 and is also present on the vWii and on the Wii mini; the Homebrew Channel starts the app on IOS58 (`meta.xml` now says so and asks for AHB access). Wii mini users: IOS58 must be present, so do not replace it with a regular Wii IOS. On the Wii mini there is no SD slot, so settings, session and log are saved on **USB**; the network works only with a **USB LAN adapter** enabled once with *Ethernet Enabler* (the app adds no driver of its own; without a network it says so).
+- **Wii U GamePad (VC inject only).** Through libwiidrc by FIX94 (MIT, see `LICENSE-libwiidrc`) the GamePad buttons and left stick work, but only when the app runs as a Wii VC inject; in a normal vWii Homebrew Channel launch the GamePad does not deliver buttons (it only mirrors the TV).
+- **No-network handling.** If the network is not up, the intro waits at most **20 seconds in total** and then continues. A failed network start is remembered for 15 s. A **persistent notice** stays on the home screen (it is not a short toast) until you press Refresh or the network comes up; on the Wii mini it explains the USB LAN adapter. While the notice is shown, the "network error" toast is suppressed; the error text stays on the page.
+- **Translations.** The new texts are translated into all 11 interface languages (English, Spanish, French, German, Italian, Dutch, Portuguese (Brazil), Japanese, Simplified and Traditional Chinese, Korean), including the CJK glyphs they need. Long labels were fixed: the search keyboard's bottom keys are sized by label width (German and French used to cut off the Search key), and the Twitch top bar now fits in every language (the French *Connexion* button used to cover *Chercher*).
+- Removed the "Unofficial · v1.3" text from the bottom bar and intro (it stays in Settings → About).
+- Version 1.4 in `meta.xml` and on screen. The companion server mentions were already removed from the repository on `main`.
 
 ## What's new in v1.3
 
@@ -22,7 +38,7 @@ Performance and stability release, plus a fix for channel VODs.
 
 This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
-FFmpeg and the other vendored libraries keep their own licenses; see `wii-client/licenses/`. FFmpeg is licensed under the GNU Lesser General Public License v2.1.
+FFmpeg and the other vendored libraries keep their own licenses; see `wii-client/licenses/`. The Wii U GamePad code is libwiidrc by FIX94 (MIT), see `LICENSE-libwiidrc`. FFmpeg is licensed under the GNU Lesser General Public License v2.1.
 
 Intro music: Claude Debussy, *Clair de lune* (piano: Laurens Goedhart, 2011), public domain, via [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Clair_de_lune_(Claude_Debussy)_Suite_bergamasque.ogg).
 
