@@ -94,7 +94,7 @@ static int sd_stream = 1;
 /* clip (v1.2): lista HLS en memoria, sin vigilante de "en vivo", termina en TP_ENDED */
 static char *clip_pl = NULL; static char clip_src[400]; static int keep_clip = 0; static int clip_mode = 0, clip_dur = 0, vod_mode = 0; static double clip_c0 = -1;
 int tp_is_clip(void) { return clip_mode; }
-/* smart tv: pausa (vivo y clip/VOD), volver al vivo, y en clip/VOD buscar en toda la duracion.
+/* interfaz nueva: pausa (vivo y clip/VOD), volver al vivo, y en clip/VOD buscar en toda la duracion.
    Sin DVR: en pausa los hilos se frenan y solo queda lo que ya estaba en las colas (unos segundos);
    buscar reinicia los hilos desde el segmento que contiene el punto pedido y descarta hasta ese
    punto, asi que no depende de la memoria. */
@@ -1415,7 +1415,7 @@ void tp_stats(char *o, int sz) {
     if (n_restart) { int l = strlen(o); snprintf(o + l, sz > l ? sz - l : 0, T("  reconexiones %d"), n_restart); }
 }
 
-/* ================================================================== smart tv: pausa / vivo / buscar */
+/* ================================================================== interfaz nueva: pausa / vivo / buscar */
 int tp_paused(void) { return paused; }
 void tp_pause(int on) {
     on = !!on;
@@ -1442,7 +1442,7 @@ static void soft_restart(const char *st) {
     abort_req = 1; wd_phase = 1; wd_t = gettime() - (u64)secs_to_ticks(1); pstate = TP_CONNECTING; fatal_err = 0;
     wait_pic = 1; wait_t = gettime();
 }
-/* smart tv: indicador de carga sobre el video mientras abre o busca, hasta el primer cuadro nuevo */
+/* interfaz nueva: indicador de carga sobre el video mientras abre o busca, hasta el primer cuadro nuevo */
 int tp_waiting(void) {
     if (paused || pstate == TP_IDLE || pstate == TP_ERROR || pstate == TP_ENDED) return 0;
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) return 1;

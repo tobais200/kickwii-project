@@ -56,7 +56,7 @@ static int live_more = 0, live_loaded = 0;
 static char live_err[220] = "";
 static int *flt = NULL, nflt = 0, nhidden = 0;
 static char cats[8][48],catsart[8][768]; static unsigned long catsid[8]; static int ncats = 0, cat_sel = 0;
-/* smart tv: Inicio con tiras de directos por categoria (las 4 principales). Se piden de a una, solo cuando la fila
+/* interfaz nueva: Inicio con tiras de directos por categoria (las 4 principales). Se piden de a una, solo cuando la fila
    entra en pantalla; las miniaturas se cargan al dibujar cada tarjeta visible (cache LRU de thumbs.c). */
 #define NSTRIP 4
 #define STRIP_N 12
@@ -567,7 +567,7 @@ static void wordmark(int x, int y) {
     text_bold(&font_small, x + w + 2, y + 9, "wii", C_TEXT);
 }
 
-/* ================================================================ Smart TV (prototipo)
+/* ================================================================ interfaz nueva
  * Interfaz estilo app de Kick para TV: barra flotante arriba (buscar, Inicio, Categorias,
  * En vivo, Seguidos), destacado a pantalla completa con imagen fija que se funde a negro,
  * filas de tarjetas anchas con borde verde al elegir y barra de ayuda abajo.
@@ -586,12 +586,12 @@ static int nav_tab(void) {
     }
     return -1;
 }
-static void stv_logo(int x, int y) { text_bold(&font_title, x, y, "KickWii", C_ACCENT); }
+static void home_logo(int x, int y) { text_bold(&font_title, x, y, "KickWii", C_ACCENT); }
 static int tb_hot = 0;   /* el puntero estaba sobre un boton de la barra superior (ultimo dibujo) */
 static int topbar(void) {
     int act = TB_NONE, i, tot = 0, w[NV_N];
     const char *lab[NV_N] = { NULL, T("Inicio"), T("Categor\xc3\xad" "as"), T("En vivo"), T("Seguidos") };
-    stv_logo(16, 12);
+    home_logo(16, 12);
     if (ui_click(8, 6, 110, 36)) act = TB_HOME;
     w[0] = 38;
     for (i = 1; i < NV_N; i++) w[i] = gfx_text_w(&font_bold, lab[i]) + (gfx_widescreen() ? 28 : 18);
@@ -819,7 +819,7 @@ static int h_act = HA_NONE, h_arg = 0;
 static int home_srow = 0;   /* fila a la que sigue el scroll (el puntero mueve el foco, no el scroll) */
 static int home_row = 0, hcat = 0, hsc[2 + NSTRIP], hsc_t[2 + NSTRIP], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2.. tiras por categoria */
 static int home_anim = 0;   /* 1 mientras algo se desliza: redibujar */
-/* smart tv: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
+/* interfaz nueva: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
 static void row_edge(int *t, int y, int h, int content, int view) {
     int max = content - view; if (max < 0) max = 0;
     if (*t > max) *t = max;
@@ -1014,7 +1014,7 @@ static void draw_home(void) {
             row_edge(&hsc_t[r], y, ch, items * (cw + HROW_GAP) + 16, view);
         }
     }
-    {   /* smart tv: con el puntero, el borde de abajo baja a la fila siguiente y el de arriba sube a la anterior
+    {   /* interfaz nueva: con el puntero, el borde de abajo baja a la fila siguiente y el de arriba sube a la anterior
            (la pantalla se desplaza sola, una fila cada ~0,4 s) */
         static u64 band_t = 0;
         int edge = in_ptr.valid ? 0 : in_ptr_edge();   /* IR perdido por arriba/abajo: seguir scrolleando hacia ese lado */
@@ -1432,7 +1432,7 @@ static void do_search(void) {
     ui_set_backdrop(draw_search);
     int ok = sui_text_input(T("Buscar en Kick"), T("Escrib\xc3\xad el nombre de un canal o su slug (kick.com/slug). +: buscar"), q, sizeof(q) - 1);
     s_typing = 0; sui_kb_side = 0;
-    {   /* smart tv: se salio del teclado hacia el contenido (sin buscar) */
+    {   /* interfaz nueva: se salio del teclado hacia el contenido (sin buscar) */
         int ex = sui_kb_side_exit; sui_kb_side_exit = 0;
         if (ex) { screen = SCR_SEARCH; if (ex == 2) rsel = 0; else in_inject_btn(WPAD_BUTTON_A); return; }
     }
@@ -1774,7 +1774,7 @@ static void draw_info_card(void) {
     if (c->cat[0]) { int cw = gfx_text_w(&font_small, c->cat) + 12; if (cw > w - 90) cw = w - 90; gfx_rrect(cx, y + 54, cw, 18, 4, 0x1A1C20, 255); gfx_text_fit(&font_small, cx + 6, y + 55, c->cat, C_ACCENT, cw - 10); cx += cw + 6; }
     if (c->lang[0] && cx + 40 < x + w) { int lw = gfx_text_w(&font_small, c->lang) + 12; gfx_rrect(cx, y + 54, lw, 18, 4, 0x1A1C20, 255); gfx_text(&font_small, cx + 6, y + 55, c->lang, C_TEXT); }
 }
-/* smart tv: con el chat abierto (sin pantalla completa) la tarjeta grande tapaba media imagen; en su
+/* interfaz nueva: con el chat abierto (sin pantalla completa) la tarjeta grande tapaba media imagen; en su
    lugar una tira fina sobre el borde de abajo del video, con los mismos datos en una linea:
    avatar, nombre, verificado, EN VIVO/VOD, espectadores, titulo, categoria e idioma (si entran). */
 #define STRIP_H 30
@@ -1816,7 +1816,7 @@ static int round_btn(int cx, int cy, int icon, const char *tip, int on) {
     if (hov && tip) { int tw = gfx_text_w(&font_small, tip) + 12; gfx_rrect(cx - tw / 2, cy - 40, tw, 18, 4, 0x000000, 220); gfx_text(&font_small, cx - tw / 2 + 6, cy - 39, tip, C_TEXT); }
     return ui_click(cx - 15, cy - 15, 30, 30);
 }
-/* smart tv: controles de la banda con el puntero (resalte + A) */
+/* interfaz nueva: controles de la banda con el puntero (resalte + A) */
 enum { KA_PAUSE = 1, KA_MUTE, KA_VOL, KA_LIVE, KA_SEEK, KA_QUAL, KA_LAYOUT, KA_OSD, KA_BTN };
 static int kctl_act = 0; static double kctl_val = 0; static u32 kctl_btn = 0;
 static int kseek_drag = 0, kvol_drag = 0; static double kdrag_frac = 0;
@@ -1984,7 +1984,7 @@ static int poll_handle(u32 *d, const char *slug) {
     if (poll_sel < 0) poll_sel = 0;
     if (*d & WPAD_BUTTON_UP) { if (poll_sel > 0) poll_sel--; *d &= ~WPAD_BUTTON_UP; }
     if (*d & WPAD_BUTTON_DOWN) { if (poll_sel < p.n - 1) poll_sel++; *d &= ~WPAD_BUTTON_DOWN; }
-    /* smart tv: con el puntero, A vota solo sobre la columna del chat (si no, es un clic en la banda) */
+    /* interfaz nueva: con el puntero, A vota solo sobre la columna del chat (si no, es un clic en la banda) */
     if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - BAND_H))) {
         char opt[64];
         snprintf(opt, sizeof(opt), "%s", p.choice[poll_sel]);
@@ -2149,7 +2149,7 @@ static void anim_strain_update(void) {
         chat_anim_freeze(0); dlog("chat: emotes animados otra vez");
     }
 }
-/* smart tv: indicador "Cargando / Buscando..." centrado sobre el video (el video no se dibuja debajo) */
+/* interfaz nueva: indicador "Cargando / Buscando..." centrado sobre el video (el video no se dibuja debajo) */
 static void draw_wait_pill(int chatm) {
     const char *st = tp_status();
     /* ya reproduciendo pero sin el primer cuadro nuevo (p. ej. descartando hasta el punto buscado): no decir "Reproduciendo" */
@@ -2188,7 +2188,7 @@ static int watch_frame(int input) {
             if (tp_state() == TP_PLAYING && !tp_has_video() && !tp_waiting()) { gfx_text_c(&font_bold, cx, 230, T("Solo audio"), C_DIM); draw_vu(cx - 120, 260, 240, 14); }
             else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
                 else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, cx, 230, 30, C_DIM); text_bold(&font_bold, cx - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
-                else draw_wait_pill(chatm); }   /* smart tv: indicador bien visible aunque no haya miniatura */
+                else draw_wait_pill(chatm); }   /* interfaz nueva: indicador bien visible aunque no haya miniatura */
             else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
         if (osd) { if (chatm) draw_info_strip(); else draw_info_card(); }
@@ -2723,7 +2723,7 @@ int main(int argc, char **argv) {
             int wrote = watch_frame(d != 0 || wmoved || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A));
             guard_where("watch: acciones");
             if(watching_media()){watch_social_pressed=0;chat_write_pressed=0;}
-            {   /* smart tv: controles de la banda (puntero) y atajos nuevos: Arriba pausa/reanuda,
+            {   /* interfaz nueva: controles de la banda (puntero) y atajos nuevos: Arriba pausa/reanuda,
                    Abajo vuelve al vivo, en clip/VOD 1/2 = -10 s/+10 s */
                 int ca = kctl_act, media = watching_media(); double cv = kctl_val; u32 cb = kctl_btn;
                 kctl_act = 0; kctl_btn = 0;
@@ -2785,7 +2785,7 @@ int main(int argc, char **argv) {
         int dirty = d || moved || scroll != scroll_t || screen != last_screen || ms >= 250 || home_anim || plus_go || minus_go;
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
-        {   /* smart tv: al cambiar de pantalla o de destacado se sueltan las miniaturas que ya no se ven */
+        {   /* interfaz nueva: al cambiar de pantalla o de destacado se sueltan las miniaturas que ya no se ven */
             static int trim_sig = -1; int sg = screen * 65536 + (screen == SCR_HOME ? sel * 8 + home_srow : 0);
             if (sg != trim_sig) { trim_sig = sg; thumbs_trim(3u << 20); }
         }
@@ -2814,7 +2814,7 @@ int main(int argc, char **argv) {
         if(cl_act>=100)tb=cl_act-100;
         if(vod_act>=100)tb=vod_act-100;
         if(fol_act>=100)tb=fol_act-100;
-        if (nav_focus >= 0) {   /* smart tv: barra flotante (Arriba desde la primera fila) */
+        if (nav_focus >= 0) {   /* interfaz nueva: barra flotante (Arriba desde la primera fila) */
             if (nav_tab() < 0) nav_focus = -1;
             else {
                 if (d & WPAD_BUTTON_LEFT) nav_focus = nav_focus > 0 ? nav_focus - 1 : 0;
@@ -2916,9 +2916,9 @@ int main(int argc, char **argv) {
         } else if (screen == SCR_SEARCH) {
             int extra = search_extra(), n = results.n + extra, tot;
             search_rows(); tot = n + nsrow;
-            if ((d & WPAD_BUTTON_LEFT) && rsel == 0 && !in_ptr.valid) { do_search(); continue; }   /* smart tv: Izquierda vuelve al teclado */
+            if ((d & WPAD_BUTTON_LEFT) && rsel == 0 && !in_ptr.valid) { do_search(); continue; }   /* interfaz nueva: Izquierda vuelve al teclado */
             if ((d & WPAD_BUTTON_UP) && rsel == 0) { nav_focus = NV_SEARCH; d &= ~WPAD_BUTTON_UP; if (in_ptr.virt) in_ptr.valid = 0; }
-            /* smart tv: Arriba/Abajo saltan entre la fila de canales y la de transmisiones (misma columna);
+            /* interfaz nueva: Arriba/Abajo saltan entre la fila de canales y la de transmisiones (misma columna);
                Izquierda/Derecha se mueven de a uno */
             if ((d & WPAD_BUTTON_DOWN) && rsel < n && nsrow > 0) { int c = rsel - rscroll; if (c < 0) c = 0; if (c > nsrow - 1) c = nsrow - 1; rsel = n + c; d &= ~WPAD_BUTTON_DOWN; if (in_ptr.virt) in_ptr.valid = 0; }
             else if ((d & WPAD_BUTTON_DOWN) && rsel >= n) d &= ~WPAD_BUTTON_DOWN;

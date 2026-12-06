@@ -5,7 +5,7 @@ int social_url(const char*slug,int sub,char*out,size_t cap);
 const char*social_label(const char*slug);
 int social_refresh(const char*slug);
 int social_favorite(const char*slug);
-int social_favorites(char (*out)[48],int max);   /* smart tv: lista de favoritos SD (Seguidos) */
+int social_favorites(char (*out)[48],int max);   /* interfaz nueva: lista de favoritos SD (Seguidos) */
 int social_toggle_favorite(const char*slug);
 void social_screen(const char*slug,int sub);
 void social_poll_vote(const char*slug,const char*choice);

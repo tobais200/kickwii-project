@@ -43,7 +43,7 @@ int  in_key(void);
 void in_inject_key(int k);
 void in_inject_btn(u32 b);
 void in_set_ptr(int x, int y, int valid);
-/* smart tv: el IR se perdio apuntando por encima (-1) / por debajo (+1) de la pantalla hace poco; 0 si no */
+/* interfaz nueva: el IR se perdio apuntando por encima (-1) / por debajo (+1) de la pantalla hace poco; 0 si no */
 int in_ptr_edge(void);
 void in_hide_ptr(void);
 #ifdef AUTOTEST
@@ -101,9 +101,9 @@ void sui_busy_end(void);
 u32  sui_list(const char *title, const char *help, char **items, int n, int *sel);
 u32  sui_text_view(const char *title, const char *help, const char *text);
 void sui_message(const char *title, const char *text);
-extern int sui_kb_side;                 /* smart tv: teclado acoplado a la izquierda (Buscar) */
+extern int sui_kb_side;                 /* interfaz nueva: teclado acoplado a la izquierda (Buscar) */
 int  sui_kb_side_preview(const char *buf);
-extern int sui_kb_side_exit;             /* smart tv: el teclado de Buscar se cerro para ir al contenido (1 puntero+A, 2 cruceta) */
+extern int sui_kb_side_exit;             /* interfaz nueva: el teclado de Buscar se cerro para ir al contenido (1 puntero+A, 2 cruceta) */
 int  ui_hint_bar(const char *const *it, int n);
 extern int ui_hint_hot, ui_hint_x0;   /* x0: donde empiezan los botones */   /* el puntero estaba sobre un boton de la barra de ayuda (ultimo dibujo) */
 int sui_text_input_ex(const char*,const char*,char*,int,const char*,const char*);
@@ -289,7 +289,7 @@ void thumbs_pause(int p);                 /* 1 = no bajar nada (video a pantalla
 const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide */
 const kimg_t *emote_get(const char *url);  /* cola de emotes del chat (tambien durante el video) */
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
-void thumbs_trim(u32 keep_bytes);         /* smart tv: soltar lo que no esta a la vista */
+void thumbs_trim(u32 keep_bytes);         /* interfaz nueva: soltar lo que no esta a la vista */
 int  thumbs_pending(void);
 void thumbs_frame(void);
 unsigned thumbs_ready_gen(void);
@@ -305,9 +305,9 @@ typedef struct {
     u8 *y, *u, *v;
 } tv_pic_t;
 void  tp_init(void);
-/* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
+/* interfaz nueva: pausa, volver al vivo, buscar en VOD/clip, calidad */
 int    tp_paused(void);
-int    tp_waiting(void);       /* abriendo/buscando: aun sin el primer cuadro nuevo (smart tv: indicador sobre el video) */
+int    tp_waiting(void);       /* abriendo/buscando: aun sin el primer cuadro nuevo (interfaz nueva: indicador sobre el video) */
 void   tp_pause(int on);
 double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
 void   tp_go_live(void);

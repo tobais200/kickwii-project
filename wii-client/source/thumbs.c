@@ -571,7 +571,7 @@ void thumbs_pause(int p) {
     }
 }
 void thumbs_frame(void) { tick++; }
-unsigned thumbs_ready_gen(void) { return ready_gen; }   /* smart tv: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
+unsigned thumbs_ready_gen(void) { return ready_gen; }   /* interfaz nueva: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
 
 static void drop_img(slot_t *s) {
     if (s->img.px) { img_bytes -= s->img.w * s->img.h * 4; free(s->img.px); }
@@ -666,7 +666,7 @@ const kimg_t *thumb_get(const char *path) { return get_impl(path, 0); }
 const kimg_t *emote_get(const char *url) { return get_impl(url, 2); }
 const kimg_t *emote_get_anim(const char *url, const kanim_t **anim) { return get_impl2(url, 1, anim); }
 
-/* Smart TV prototype: soltar miniaturas que ya no estan a la vista (no usadas en los ultimos
+/* interfaz nueva: soltar miniaturas que ya no estan a la vista (no usadas en los ultimos
  * cuadros) mientras la memoria de imagenes pase de keep_bytes, y cancelar descargas pendientes
  * de tarjetas que se scrollearon fuera de la pantalla. Los emotes y lo visible no se tocan. */
 void thumbs_trim(u32 keep_bytes) {

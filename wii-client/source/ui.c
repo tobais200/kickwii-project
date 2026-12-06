@@ -356,7 +356,7 @@ static void kbl(const char *fmt, ...) {
 #define KBT() ((unsigned)ticks_to_microsecs(gettime()))
 #endif
 
-/* ---- Smart TV prototype: teclado alfabetico acoplado a la izquierda (pantalla Buscar) ----
+/* ---- interfaz nueva: teclado alfabetico acoplado a la izquierda (pantalla Buscar) ----
  * Mismas teclas y mismos botones (A tecla, B borrar, + buscar, - cancelar, cruceta, teclado USB);
  * solo cambia la disposicion: 6 columnas a-z/0-9 y las teclas especiales en dos filas. */
 int sui_kb_side = 0;
@@ -430,7 +430,7 @@ int sui_kb_side_preview(const char *buf) {
     UI.down = sd; UI.consumed = sc;
     return ui_click(px, py, pw, spy[K_OK] + kh - py);
 }
-/* barra inferior de ayuda estilo Smart TV: (glifo, texto) por par, alineada a la derecha.
+/* barra inferior de ayuda de la interfaz nueva: (glifo, texto) por par, alineada a la derecha.
  * Cada ayuda tambien se puede tocar con el puntero; devuelve su indice o -1. */
 int ui_hint_hot = 0, ui_hint_x0 = 0;
 int ui_hint_bar(const char *const *it, int n) {
@@ -446,7 +446,7 @@ int ui_hint_bar(const char *const *it, int n) {
         int hov = ui_hover(x - 4, y, w + 8, 26);
         if (hov) ui_hint_hot = 1;
         gfx_ring(x + 8, y + 13, 9, 1, hov ? C_ACCENT : C_DIM, 255);
-        if (it[2 * i][0] == 1 || it[2 * i][0] == 2) {   /* smart tv: flecha de la cruceta (arriba / abajo) */
+        if (it[2 * i][0] == 1 || it[2 * i][0] == 2) {   /* interfaz nueva: flecha de la cruceta (arriba / abajo) */
             u32 c = hov ? C_ACCENT : C_TEXT; int cx = x + 8, cy = y + 13;
             if (it[2 * i][0] == 1) gfx_tri(cx, cy - 4, cx + 5, cy + 3, cx - 5, cy + 3, c);
             else gfx_tri(cx - 5, cy - 3, cx + 5, cy - 3, cx, cy + 4, c);
@@ -509,7 +509,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
     for (k = 0; k < K_NSPECIAL; k++) spy[k] = sy;
     if (side) { kb_side_geom(&px, &py, &pw, &ph, &fx, &fy, &fw, &fh, &kw, &kh, &gap, &kx0, &ky0, spx, swd, spy); spy_max = spy[K_OK]; sy = spy[K_SPACE]; r = 0; }
     int need_full = 1, have_snap = 0;
-    unsigned th_gen = thumbs_ready_gen(); u64 th_t = 0;   /* smart tv: fondo de Buscar con imagenes que llegan despues */
+    unsigned th_gen = thumbs_ready_gen(); u64 th_t = 0;   /* interfaz nueva: fondo de Buscar con imagenes que llegan despues */
     if (side) sui_kb_side_exit = 0;
     unsigned char kst[64];
     unsigned kb_hash = 0; int kb_phase = -1, pcx = -1000, pcy = -1000, pcv = 0, pshift = 0, paccent = 0;
@@ -562,7 +562,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         int cols = (r == KR) ? nsp : KC;
         if (c >= cols) c = cols - 1;
         if (d & WPAD_BUTTON_LEFT)  do { c = (c + cols - 1) % cols; } while (r == KR && c == K_ACCENT && !kb_has_accent());
-        if ((d & WPAD_BUTTON_RIGHT) && side && r < KR && c == cols - 1) { sui_kb_side_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* smart tv: Derecha desde la ultima columna -> canales / destacados */
+        if ((d & WPAD_BUTTON_RIGHT) && side && r < KR && c == cols - 1) { sui_kb_side_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* interfaz nueva: Derecha desde la ultima columna -> canales / destacados */
         if (d & WPAD_BUTTON_RIGHT) do { c = (c + 1) % cols; } while (r == KR && c == K_ACCENT && !kb_has_accent());
         if (r == KR && c == K_ACCENT && !kb_has_accent()) c = (c + 1) % cols;
         if (d & WPAD_BUTTON_PLUS)  done = 1;
@@ -738,7 +738,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         }
 #endif
 
-        /* smart tv: A con el puntero fuera del teclado (canales, destacados, pestañas) cierra el teclado
+        /* interfaz nueva: A con el puntero fuera del teclado (canales, destacados, pestañas) cierra el teclado
            y el clic pasa a la pantalla Buscar; antes escribia la tecla enfocada */
         if (side && fire < 0 && (d & WPAD_BUTTON_A) && !UI.consumed && in_ptr.valid && (in_ptr.x >= px + pw + 14 || in_ptr.y < py - 8)) {
             sui_kb_side_exit = 1; done = 0; d &= ~WPAD_BUTTON_A;

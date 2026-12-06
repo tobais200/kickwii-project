@@ -840,7 +840,7 @@ void gfx_black_now(void) {
 }
 void gfx_ui_cache_invalidate(void) { ui_cache_valid = 0; ui_gen++; xfb_gen[0] = xfb_gen[1] = 0; }
 void gfx_get_clip(int *x0, int *y0, int *x1, int *y1) { *x0 = cx0; *y0 = cy0; *x1 = cx1; *y1 = cy1; }
-/* Smart TV prototype: per-row horizontal span where the video may be drawn (XFB pixels).
+/* interfaz nueva: per-row horizontal span where the video may be drawn (XFB pixels).
  * UI holes (info card top-left, chat column on the right) keep the cached UI on top of a
  * full-screen video without per-pixel blending: the video is simply not written there. */
 static short vspan_lo[SCR_H], vspan_hi[SCR_H];

@@ -205,7 +205,7 @@ u32 in_poll(void) {
 #endif
     float dt = vlast ? ticks_to_millisecs(now - vlast) / 16.7f : 1; vlast = now;
     if (dt > 4) dt = 4;
-    {   /* smart tv: recordar si el IR se perdio saliendo por el borde de arriba o de abajo (Dolphin y el Wiimote
+    {   /* interfaz nueva: recordar si el IR se perdio saliendo por el borde de arriba o de abajo (Dolphin y el Wiimote
          * pierden el IR cerca del borde superior: sin esto la banda de scroll de arriba se frenaba tras una fila) */
         int irv = !forced && wd && wd->ir.valid;
         if (irv || forced) {
@@ -294,7 +294,7 @@ u32 in_poll(void) {
         in_ptr.virt = 1;
     }
     if (!forced && wd && wd->ir.valid) in_ptr.virt = 0;
-    /* smart tv: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
+    /* interfaz nueva: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
        siga encima de Dolphin) para que el foco se vea y A actue sobre lo enfocado; vuelve
        apenas el puntero se mueve ~16 px. Sin esto, con el puntero en pantalla la cruceta
        movia un foco invisible y A no hacia nada. */
@@ -307,7 +307,7 @@ u32 in_poll(void) {
             if (dp_hide) in_ptr.valid = 0;
         } else if (!(wd && wd->ir.valid)) dp_hide = 0;
     }
-    /* smart tv: con el IR perdido, la cruceta gana: el puntero virtual (stick) vuelve al centro y se oculta, asi
+    /* interfaz nueva: con el IR perdido, la cruceta gana: el puntero virtual (stick) vuelve al centro y se oculta, asi
      * no queda en un borde scrolleando la pantalla (en Dolphin las flechas tambien mueven el stick del mando GC) */
     if (!forced && !(wd && wd->ir.valid) && (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT))) {
         vx = SCR_W / 2; vy = SCR_H / 2; in_ptr.valid = 0; in_ptr.idle = 0;
