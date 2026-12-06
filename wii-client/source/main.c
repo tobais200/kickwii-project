@@ -781,6 +781,14 @@ static void row_title(int x, int y, const char *green, const char *rest) {
     text_bold(&font_bold, x, y, green, C_ACCENT);
     if (rest && rest[0]) text_bold(&font_bold, x + gfx_text_w(&font_bold, green) + 1, y, rest, C_TEXT);
 }
+/* titulo en dos colores desde una sola traduccion "verde|resto": cada idioma elige el orden (Live| channels, ...) */
+static void row_title_pair(int x, int y, const char *pair) {
+    char g[96]; const char *bar = strchr(pair, '|');
+    if (!bar) { row_title(x, y, pair, NULL); return; }
+    int n = bar - pair; if (n > (int)sizeof(g) - 1) n = sizeof(g) - 1;
+    memcpy(g, pair, n); g[n] = 0;
+    row_title(x, y, g, bar + 1);
+}
 static void demo_notice(void) {
     if (k_last_mock && k_server_ok) {
         gfx_rrect(MX + 20, SCR_H - 58, MW - 40, 24, 6, C_WARN, 240);
@@ -876,10 +884,10 @@ static void draw_home(void) {
         char rest[120];
         if (active_category.id) snprintf(rest, sizeof rest, " \xc2\xb7 %s", active_category.name);
         else if (cat_sel > 0 && cat_sel <= ncats) snprintf(rest, sizeof rest, " \xc2\xb7 %s", cats[cat_sel - 1]);
-        else snprintf(rest, sizeof rest, " %s", T("ahora"));
+        else rest[0] = 0;   /* sin categoria: "En vivo ahora" entero, traducido */
         int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         gfx_clip(0, 44, W, SCR_H - 26 - 44);
-        row_title(MX, y - 24, T("En vivo"), rest);
+        if (rest[0]) row_title(MX, y - 24, T("En vivo"), rest); else row_title_pair(MX, y - 24, T("En vivo| ahora"));
         gfx_noclip();
         int fx = sel * (cw + HROW_GAP);
         if (fx < hsc_t[0]) hsc_t[0] = fx;
@@ -921,7 +929,7 @@ static void draw_home(void) {
         int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         if (n > 1 && y < SCR_H - 26 && y + ch > 44) {
             gfx_clip(0, 44, W, SCR_H - 26 - 44);
-            row_title(MX, y - 24, T("Categor\xc3\xad" "as"), T(" para vos"));
+            row_title_pair(MX, y - 24, T("Categor\xc3\xad" "as| para vos"));
             gfx_noclip();
             int fx = hcat * (cw + HROW_GAP);
             if (fx < hsc_t[1]) hsc_t[1] = fx;
@@ -1218,7 +1226,7 @@ static void draw_follow(void) {
     int view = W - MX;
     /* fila 0: canales en vivo */
     int lw = wide ? 262 : 196, lh = lw * 9 / 16, y0 = 80;
-    row_title(MX, y0 - 24, T("Canales"), T(" en vivo"));
+    row_title_pair(MX, y0 - 24, T("Canales| en vivo"));
     if (!nfl) gfx_text(&font_small, MX, y0 + 8, fol_loaded ? (nfol ? T("Ninguno de tus favoritos est\xc3\xa1 en vivo ahora.") : T("Todav\xc3\xad" "a no hay favoritos. Abr\xc3\xad un canal > Seguir > Guardar favorito SD.")) : T("Cargando..."), C_DIM);
     {
         int fx = fsel[0] * (lw + 14);
@@ -1372,7 +1380,7 @@ static void draw_search(void) {
     if (!n) gfx_text_fit(&font_body, rx, y + 20, search_err[0] ? search_err : (search_q[0] ? T("Sin resultados") : T("Escrib\xc3\xad el nombre de un canal o su slug (kick.com/slug).")), C_DIM, rw);
     /* directos */
     int ly = y + d + 76, cw = (rw - 2 * 12) / 3, chh = cw * 9 / 16;
-    row_title(rx, ly - 24, srow_feat ? T("Directos") : T("Transmisiones"), srow_feat ? T(" destacados") : T(" en vivo"));
+    row_title_pair(rx, ly - 24, srow_feat ? T("Directos| destacados") : T("Transmisiones| en vivo"));
     {
         int first = rsel >= n ? (rsel - n) - 2 : 0; if (first < 0) first = 0;
         for (i = 0; i < 3 && first + i < nsrow; i++) {
@@ -1593,7 +1601,7 @@ static void draw_channel(void) {
     /* videos recientes: tarjetas anchas, gris + "no disponible" si no se pueden reproducir */
     int vy = 320, gap = 14, vtw = (W - 32 - 3 * gap) / 4, vth = vtw * 9 / 16;
     if (vth > 92) vth = 92;
-    row_title(16, vy - 26, T("Videos"), T(" recientes"));
+    row_title_pair(16, vy - 26, T("Videos| recientes"));
     { int cw = gfx_text_w(&font_small, T("Clips")) + 44; if (cw < 96) cw = 96;
       if (ui_button(W - 16 - cw, vy - 30, cw, 24, T("Clips"), IC_PLAY, BS_NORMAL, chan_focus == CF_CLIPS && !in_ptr.valid)) c_act = 8; }
     if (!vods.n) gfx_text_fit(&font_small, 16, vy + 10, vods_err[0] ? vods_err : T("(sin videos con miniatura disponible)"), C_FAINT, W - 32);
