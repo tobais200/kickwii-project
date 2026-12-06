@@ -2,6 +2,7 @@
  * input.c - Wiimote (botones + puntero IR), Classic, mando de GameCube (stick =
  * puntero virtual) y teclado USB unificados en bits WPAD_BUTTON_*.
  */
+#include "hwcompat.h"
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
 #include <wiiuse/wpad.h>
@@ -9,6 +10,7 @@
 #include <ogc/lwp.h>
 #include <math.h>
 #include "tv.h"
+#include "dlog.h"
 #include "guard.h"
 
 static int kb_ok = 0;
@@ -20,6 +22,12 @@ static u32 rep_btn = 0;
 static u64 rep_t0 = 0, rep_last = 0;
 in_ptr_t in_ptr = { 320, 240, 0, 0, 0, 0 };
 static float vx = 320, vy = 240;
+static int lost_ok = 0; static float lost_vy = 0; static u64 lost_t = 0;   /* r8: chequeo tardio tras perder el IR */
+static int ir_edge = 0, ir_was = 0; static u64 ir_edge_t = 0; static float ir_lx = 320;
+/* historial corto de muestras IR validas (lienzo + x cruda) para decidir, al perder el IR, si se salio
+ * en vertical por el medio (borde) o en diagonal / hacia una esquina (no cuenta) */
+#define IRH_N 32
+static struct { float vx, vy, rx; u64 t; } irh[IRH_N]; static int irh_n = 0, irh_i = 0;
 static u64 vlast = 0;
 static int forced = 0;
 
@@ -145,7 +153,8 @@ void in_flush(void) {
     guard_beat();
     WPAD_ScanPads();
     PAD_ScanPads();
-    flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0));
+    hw_drc_scan();
+    flush_held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
     inj_btn = 0;
     kq_head = kq_tail;
     rep_btn = 0; rep_cnt = 0;
@@ -157,6 +166,9 @@ void in_flush(void) {
     minus_e.was_held = !!(flush_held & WPAD_BUTTON_MINUS);
 }
 
+#ifdef KTV_DEMO
+u64 demo_noir_until = 0;
+#endif
 u32 in_poll(void) {
     if (input_owner == LWP_THREAD_NULL) input_owner = LWP_GetSelf();
     if (LWP_GetSelf() != input_owner) return 0;
@@ -165,8 +177,9 @@ u32 in_poll(void) {
     u64 now;
     WPAD_ScanPads();
     PAD_ScanPads();
-    d = map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0));
-    held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0));
+    hw_drc_scan();
+    d = map_classic(WPAD_ButtonsDown(0)) | map_gc(PAD_ButtonsDown(0)) | hw_drc_btn(0);
+    held = map_classic(WPAD_ButtonsHeld(0)) | map_gc(PAD_ButtonsHeld(0)) | hw_drc_btn(1);
 #ifdef SHOTTOUR
     { void shottour_tick(void); shottour_tick(); }
 #endif
@@ -184,8 +197,79 @@ u32 in_poll(void) {
 
     /* puntero: IR del Wiimote, o stick del mando de GameCube / Classic */
     WPADData *wd = WPAD_Data(0);
+#ifdef KTV_DEMO
+    {   /* prueba (guion "sinir N"): simula el Wiimote apuntado afuera N segundos, quieto (IR invalido, ultima posicion) */
+        static WPADData wdc;
+        if (demo_noir_until && wd && gettime() < demo_noir_until) { wdc = *wd; wdc.ir.valid = 0; wd = &wdc; }
+    }
+#endif
     float dt = vlast ? ticks_to_millisecs(now - vlast) / 16.7f : 1; vlast = now;
     if (dt > 4) dt = 4;
+    {   /* smart tv: recordar si el IR se perdio saliendo por el borde de arriba o de abajo (Dolphin y el Wiimote
+         * pierden el IR cerca del borde superior: sin esto la banda de scroll de arriba se frenaba tras una fila) */
+        int irv = !forced && wd && wd->ir.valid;
+        if (irv || forced) {
+            ir_edge = 0; ir_was = 1; lost_ok = 0; ir_lx = forced ? 320 : wd->ir.x;
+            if (irv) { irh_i = (irh_i + 1) % IRH_N; irh[irh_i].vx = gfx_pointer_x((int)wd->ir.x); irh[irh_i].vy = gfx_pointer_y((int)wd->ir.y);
+                       irh[irh_i].rx = wd->ir.x; irh[irh_i].t = now; if (irh_n < IRH_N) irh_n++; }
+            else irh_n = 0;
+        }
+        else if (ir_was) {   /* solo si salio por arriba / abajo lejos de los laterales (esquinas y costados no cuentan).
+             * El margen se mide en el IR crudo (0..640 del XFB), igual en 4:3 y 16:9 y simetrico: en Dolphin el IR
+             * no pasa de x~582, asi que un margen en el lienzo de 854 no llegaba a la esquina derecha. */
+            int mid = ir_lx >= 100 && ir_lx <= FB_W - 100;
+            /* r5: tambien se descarta si en los ultimos 300 ms el IR crudo estuvo cerca de un costado
+             * (x<160 o x>480 de 640) o si el ultimo tramo (~250 ms) fue mas horizontal que vertical:
+             * en diagonal hacia una esquina el IR se pierde por arriba con x todavia en el medio. */
+            float rmin = ir_lx, rmax = ir_lx, ox = vx, oy = vy; int k, side = 0, diag = 0;
+            for (k = 0; k < irh_n; k++) {
+                int j = (irh_i - k + IRH_N) % IRH_N; u32 age = ticks_to_millisecs(now - irh[j].t);
+                if (age > 300) break;
+                if (irh[j].rx < rmin) rmin = irh[j].rx; if (irh[j].rx > rmax) rmax = irh[j].rx;
+                if (age <= 250) { ox = irh[j].vx; oy = irh[j].vy; }
+            }
+            float ddx = vx - ox, ddy = vy - oy;
+            /* r8: salida rapida: con saltos grandes la ultima muestra valida puede quedar a mitad de pantalla
+             * (vy=206 subiendo desde 420). Se estima hacia donde iba con (a) la velocidad de las 2 ultimas muestras
+             * (llevada a 250 ms), (b) el desplazamiento de los ultimos 250 ms y su proyeccion otros 250 ms, y
+             * (c) la posicion que el Wiimote todavia informa en el cuadro sin IR valido (en Dolphin trae el punto
+             * nuevo, p. ej. ir.y=13). Sin movimiento (Wiimote apuntado afuera, quieto) nada de esto se cumple. */
+            float v2 = 0, hy = 0, hx = 0; int up = 0, dn = 0, hh = 0;
+            unsigned gap_ms = irh_n ? (unsigned)ticks_to_millisecs(now - irh[irh_i].t) : 0;
+            if (irh_n >= 2) {
+                int j0 = irh_i, j1 = (irh_i - 1 + IRH_N) % IRH_N; u32 dtm = ticks_to_millisecs(irh[j0].t - irh[j1].t);
+                if (ticks_to_millisecs(now - irh[j0].t) <= 120 && dtm >= 8 && dtm <= 80) v2 = (irh[j0].vy - irh[j1].vy) * 250.f / dtm;
+            }
+            if (wd && wd->ir.y > -400 && wd->ir.y < 900 && wd->ir.x > -400 && wd->ir.x < 1100) { hx = wd->ir.x; hy = gfx_pointer_y((int)wd->ir.y); hh = 1; }
+            side = rmin < 160 || rmax > FB_W - 160 || (hh && (hx < 100 || hx > FB_W - 100) && (hy < 60 || hy > SCR_H - 60));
+            diag = fabsf(ddx) > 24 && fabsf(ddx) > 0.6f * fabsf(ddy);
+            up = vy < 100 || (vy < SCR_H * 0.6f && (ddy < -120 || v2 < -120 || vy + ddy < 0 || (hh && hy < 40 && hy <= vy - 60 && ddy <= 0)));
+            dn = vy >= SCR_H - 60 || (vy > SCR_H * 0.4f && (ddy > 120 || v2 > 120 || vy + ddy >= SCR_H || (hh && hy >= SCR_H - 40 && hy >= vy + 60 && ddy >= 0)));
+            ir_was = 0; irh_n = 0;
+            ir_edge = (!mid || side || diag || (up && dn)) ? 0 : up ? -1 : dn ? 1 : 0; ir_edge_t = now;
+            lost_ok = mid && !side && !diag && !ir_edge; lost_vy = vy; lost_t = now;
+#ifdef KTV_DEMO
+            dlog("DBG borde: IR perdido en ir.x=%.0f vy=%.0f (x300ms %.0f..%.0f, d250ms %.0f,%.0f v2=%.0f sin_ir=(%.0f,%.0f) side=%d diag=%d hueco=%u ms) -> borde=%d",
+                 ir_lx, vy, rmin, rmax, ddx, ddy, v2, hx, hy, side, diag, gap_ms, ir_edge);
+#endif
+        }
+        else if (lost_ok && !forced && wd && ticks_to_millisecs(now - lost_t) <= 250) {
+            /* r8: en el cuadro en que se pierde el IR, el Wiimote a veces trae todavia la posicion vieja; en los
+             * cuadros siguientes (hasta 250 ms) informa el punto nuevo (en Dolphin ir.y<0 arriba). Si ese punto
+             * quedo en el borde de arriba/abajo, lejos de los costados y a >=60 px de la ultima muestra valida,
+             * se arranca el modo borde. Apuntado afuera y quieto, la posicion no cambia y no pasa nada. */
+            float hx = wd->ir.x, hy = gfx_pointer_y((int)wd->ir.y);
+            if (wd->ir.y > -400 && wd->ir.y < 900 && hx >= 100 && hx <= FB_W - 100) {
+                int e = hy < 40 && hy <= lost_vy - 60 ? -1 : hy >= SCR_H - 40 && hy >= lost_vy + 60 ? 1 : 0;
+                if (e) { ir_edge = e; ir_edge_t = now; lost_ok = 0;
+#ifdef KTV_DEMO
+                    dlog("DBG borde: sin IR, el Wiimote informa (%.0f,%.0f) a los %u ms (ultima valida vy=%.0f) -> borde=%d", hx, hy, (unsigned)ticks_to_millisecs(now - lost_t), lost_vy, e);
+#endif
+                }
+            }
+        }
+        if (d) { ir_edge = 0; lost_ok = 0; }   /* cualquier boton corta el scroll por borde */
+    }
     if (forced) {
         /* puntero fijado por la prueba automatica */
     } else if (wd && wd->ir.valid) {
@@ -194,6 +278,7 @@ u32 in_poll(void) {
         in_ptr.valid = wd->ir.x >= 0 && wd->ir.x < FB_W; in_ptr.idle = 0;
     } else {
         int sx = PAD_StickX(0), sy = PAD_StickY(0);
+        hw_drc_stick(&sx, &sy);   /* Wii U GamePad (inyectado VC) */
         /* Classic left stick: same virtual pointer as the GameCube stick (0 deg = up, 90 = right). */
         if (wd && wd->exp.type == WPAD_EXP_CLASSIC && wd->exp.classic.ljs.mag > 0.15f) {
             float a = wd->exp.classic.ljs.ang * (3.14159265f / 180.f);
@@ -209,8 +294,33 @@ u32 in_poll(void) {
         in_ptr.virt = 1;
     }
     if (!forced && wd && wd->ir.valid) in_ptr.virt = 0;
-#ifdef POLL_DEMO
+    /* smart tv: la cruceta esconde el puntero IR (aunque siga apuntando a la tele / el mouse
+       siga encima de Dolphin) para que el foco se vea y A actue sobre lo enfocado; vuelve
+       apenas el puntero se mueve ~16 px. Sin esto, con el puntero en pantalla la cruceta
+       movia un foco invisible y A no hacia nada. */
+    {
+        static int dp_hide = 0; static float hx = 0, hy = 0;
+        if (!forced && wd && wd->ir.valid && in_ptr.valid) {
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+                if (!dp_hide) { hx = vx; hy = vy; } dp_hide = 1;
+            } else if (dp_hide && (fabsf(vx - hx) > 16 || fabsf(vy - hy) > 16)) dp_hide = 0;
+            if (dp_hide) in_ptr.valid = 0;
+        } else if (!(wd && wd->ir.valid)) dp_hide = 0;
+    }
+    /* smart tv: con el IR perdido, la cruceta gana: el puntero virtual (stick) vuelve al centro y se oculta, asi
+     * no queda en un borde scrolleando la pantalla (en Dolphin las flechas tambien mueven el stick del mando GC) */
+    if (!forced && !(wd && wd->ir.valid) && (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT))) {
+        vx = SCR_W / 2; vy = SCR_H / 2; in_ptr.valid = 0; in_ptr.idle = 0;
+    }
+#if defined(POLL_DEMO) || defined(NO_IR)
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
+#endif
+#ifdef KTV_DEMO
+    {   /* prueba: cambios de validez del IR / puntero */
+        static int lir = -1, lpv = -1;
+        int irv = wd ? wd->ir.valid : -1;
+        if (irv != lir || in_ptr.valid != lpv) { dlog("DBG ptr: ir.valid=%d ir=(%.0f,%.0f) vy=%.0f ptr.valid=%d forced=%d", irv, wd ? wd->ir.x : -1.f, wd ? wd->ir.y : -1.f, vy, in_ptr.valid, forced); lir = irv; lpv = in_ptr.valid; }
+    }
 #endif
     if (vx < 0) vx = 0; if (vx >= SCR_W) vx = SCR_W-1;
     if (vy < 0) vy = 0; if (vy > 479) vy = 479;
@@ -236,9 +346,10 @@ u32 in_poll(void) {
 }
 
 /* posicion forzada del puntero (pruebas automaticas) */
+int in_ptr_edge(void) { return ir_edge && ticks_to_millisecs(gettime() - ir_edge_t) < 8000 ? ir_edge : 0; }
 void in_set_ptr(int x, int y, int valid) { vx = x; vy = y; in_ptr.x = x; in_ptr.y = y; in_ptr.valid = valid; in_ptr.virt = 1; in_ptr.idle = 0; forced = valid; }
 
-#ifdef SHOTTOUR
+#if defined(SHOTTOUR) || defined(KTV_DEMO)
 void in_hide_ptr(void) { forced = 1; in_ptr.valid = 0; in_ptr.virt = 1; }
 #endif
 int in_key(void) {

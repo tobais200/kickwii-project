@@ -1,3 +1,4 @@
+#include "hwcompat.h"
 #include <zlib.h>
 #include <stdlib.h>
 #include <string.h>
@@ -133,6 +134,7 @@ void gfx_set_aspect(int mode) {
     gfx_canvas_width=gfx_widescreen()?854:640;
     gfx_noclip();if(canvas)memset(canvas,0,CANVAS_BYTES);
     ui_cache_valid=0;ui_gen++;xfb_gen[0]=xfb_gen[1]=0;
+    hw_set_wide(gfx_widescreen());   /* vWii: sin esto la Wii U muestra el 16:9 anamorfico como 4:3 */
 }
 
 void gfx_init(void) {
@@ -143,6 +145,7 @@ void gfx_init(void) {
         canvas = canvas_buf;
     }
     VIDEO_Init();
+    hw_init();   /* Wii / vWii / Wii mini (vWii: registros de video de la Wii U para 16:9) */
     system_wide=CONF_GetAspectRatio()==CONF_ASPECT_16_9;
     gfx_set_aspect(DEFAULT_ASPECT);   /* 0 auto; las variantes 4:3 (1) y 16:9 (2) se compilan con -DDEFAULT_ASPECT */
     mode_storage=*VIDEO_GetPreferredMode(NULL);rmode=&mode_storage;
@@ -837,6 +840,46 @@ void gfx_black_now(void) {
 }
 void gfx_ui_cache_invalidate(void) { ui_cache_valid = 0; ui_gen++; xfb_gen[0] = xfb_gen[1] = 0; }
 void gfx_get_clip(int *x0, int *y0, int *x1, int *y1) { *x0 = cx0; *y0 = cy0; *x1 = cx1; *y1 = cy1; }
+/* Smart TV prototype: per-row horizontal span where the video may be drawn (XFB pixels).
+ * UI holes (info card top-left, chat column on the right) keep the cached UI on top of a
+ * full-screen video without per-pixel blending: the video is simply not written there. */
+static short vspan_lo[SCR_H], vspan_hi[SCR_H];
+static int vmask_on = 0; static unsigned vmask_gen = 0;
+void gfx_video_mask_clear(void) {
+    if (vmask_on) vmask_gen++;
+    vmask_on = 0;
+}
+void gfx_video_mask_rect(int x, int y, int w, int h) {
+    int i;
+    if (w <= 0 || h <= 0) return;
+    if (!vmask_on) { for (i = 0; i < SCR_H; i++) { vspan_lo[i] = 0; vspan_hi[i] = FB_W; } vmask_on = 1; }
+    vmask_gen++;
+    int fx0 = SAFE_X + x * SAFE_W / SCR_W, fx1 = SAFE_X + ((x + w) * SAFE_W + SCR_W - 1) / SCR_W;
+    int fy0 = SAFE_Y + y * SAFE_H / SCR_H - 1, fy1 = SAFE_Y + ((y + h) * SAFE_H + SCR_H - 1) / SCR_H + 1;
+    if (x <= 0) fx0 = 0;
+    if (x + w >= SCR_W) fx1 = FB_W;
+    if (y <= 0) fy0 = 0;
+    if (y + h >= SCR_H) fy1 = SCR_H;
+    if (fy0 < 0) fy0 = 0;
+    if (fy1 > SCR_H) fy1 = SCR_H;
+    fx0 &= ~1; fx1 = (fx1 + 1) & ~1;
+    if (fx1 > FB_W) fx1 = FB_W;
+    int left = (fx0 + fx1) / 2 < FB_W / 2;
+    for (i = fy0; i < fy1; i++) {
+        if (left) { if (fx1 > vspan_lo[i]) vspan_lo[i] = fx1; }
+        else { if (fx0 < vspan_hi[i]) vspan_hi[i] = fx0; }
+    }
+}
+void gfx_vgrad_a(int x, int y, int w, int h, u32 c, int a0, int a1) {
+    int j;
+    if (h <= 0) return;
+    for (j = 0; j < h; j++) gfx_rect_a(x, y + j, w, 1, c, a0 + (a1 - a0) * j / h);
+}
+void gfx_hgrad_a(int x, int y, int w, int h, u32 c, int a0, int a1) {
+    int i;
+    if (w <= 0) return;
+    for (i = 0; i < w; i++) gfx_rect_a(x + i, y, 1, h, c, a0 + (a1 - a0) * i / w);
+}
 void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsigned char *rowsrc) {
     static int xm[FB_W];
 #ifdef KBD_BENCH
@@ -866,6 +909,7 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
     if(xoff<0)xoff=0;
     unsigned sig=2166136261u^(rx*7+ry*131+rw*8191+rh*524287)^(p?0x5bd1e995:0);
     if(rowsrc)for(int y=0;y<SCR_H;y++)sig=(sig^rowsrc[y])*16777619u;
+    sig=(sig^(vmask_on?vmask_gen*2654435761u:0))*16777619u;
     int partial=xfb_gen[cur]==ui_gen&&xfb_sig[cur]==sig&&p;
     xfb_gen[cur]=ui_gen;xfb_sig[cur]=sig;
     if(partial&&pend_any[cur])for(int y=0;y<SCR_H&&y+yoff<h;y++)if(pend_c1[cur][y]>pend_c0[cur][y]){
@@ -873,7 +917,8 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
         int src=rowsrc?rowsrc[rowmap[y]]:1,c0=pend_c0[cur][y]/2,c1=pend_c1[cur][y]/2;
         if(src)memcpy(d+c0,uicache+y*(FB_W/2)+c0,(c1-c0)*4);
         else for(int x=c0;x<c1;x++)d[x]=0x10801080;
-        if(p&&src!=2&&y>=by&&y<by+bh)for(int x=bx/2>c0?bx/2:c0;x<(bx+bw)/2&&x<c1;x++)if(x>=0)d[x]=0x10801080;
+        if(p&&src!=2&&y>=by&&y<by+bh){int lo=bx/2,hi=(bx+bw)/2;if(vmask_on){if(vspan_lo[y]/2>lo)lo=vspan_lo[y]/2;if(vspan_hi[y]/2<hi)hi=vspan_hi[y]/2;}
+            for(int x=lo>c0?lo:c0;x<hi&&x<c1;x++)if(x>=0)d[x]=0x10801080;}
     }
     if(pend_any[cur]){memset(pend_c0[cur],0,sizeof pend_c0[cur]);memset(pend_c1[cur],0,sizeof pend_c1[cur]);pend_any[cur]=0;}
     int y0=partial?ry:0,y1=partial?ry+rh:SCR_H;
@@ -885,12 +930,15 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
         if(!partial) {
             if(src)memcpy(d,uicache+y*(FB_W/2),FB_W*2);
             else for(int x=0;x<FB_W/2;x++)d[x]=0x10801080;
-            if(p&&src!=2&&y>=by&&y<by+bh)for(int x=bx/2;x<(bx+bw)/2&&x<FB_W/2;x++)if(x>=0)d[x]=0x10801080;
+            if(p&&src!=2&&y>=by&&y<by+bh){int lo=bx/2,hi=(bx+bw)/2;if(vmask_on){if(vspan_lo[y]/2>lo)lo=vspan_lo[y]/2;if(vspan_hi[y]/2<hi)hi=vspan_hi[y]/2;}
+                for(int x=lo;x<hi&&x<FB_W/2;x++)if(x>=0)d[x]=0x10801080;}
         }
         if(!p||src==2||rw<=0||rh<=0||y<ry||y>=ry+rh)continue;
         int sy=(y-ry)*p->h/rh;
         const u8 *Y=p->y+sy*p->w,*U=p->u+(sy>>1)*(p->w>>1),*V=p->v+(sy>>1)*(p->w>>1);
-        for(int x=0;x<rw&&rx+x+1<FB_W;x+=2) {
+        int xlo=0,xhi=rw;
+        if(vmask_on){if(vspan_lo[y]-rx>xlo)xlo=(vspan_lo[y]-rx+1)&~1;if(vspan_hi[y]-rx<xhi)xhi=vspan_hi[y]-rx;}
+        for(int x=xlo;x<xhi&&rx+x+1<FB_W;x+=2) {
             if(rx+x<0)continue;
             int s0=xm[x],s1=xm[x+1];
             d[(rx+x)/2]=((u32)Y[s0]<<24)|((u32)U[s0>>1]<<16)|((u32)Y[s1]<<8)|V[s0>>1];

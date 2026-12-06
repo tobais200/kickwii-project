@@ -43,6 +43,9 @@ int  in_key(void);
 void in_inject_key(int k);
 void in_inject_btn(u32 b);
 void in_set_ptr(int x, int y, int valid);
+/* smart tv: el IR se perdio apuntando por encima (-1) / por debajo (+1) de la pantalla hace poco; 0 si no */
+int in_ptr_edge(void);
+void in_hide_ptr(void);
 #ifdef AUTOTEST
 u32  at_hook(void);
 #endif
@@ -79,6 +82,7 @@ void ui_panel(int x, int y, int w, int h, const char *title);
 void ui_spinner(int cx, int cy, int r);
 int  ui_wrap(const void *font, const char *text, int maxw, char ***lines);
 void ui_toast(const char *msg);
+void ui_notice(const char *msg);   /* aviso fijo (se dibuja donde el toast cuando no hay toast); NULL lo quita */
 void qr_draw(const char *url);          /* mismo renderer que el login QR */
 void ui_draw_toast(int ybottom);
 int  ui_toast_visible(void);
@@ -97,6 +101,11 @@ void sui_busy_end(void);
 u32  sui_list(const char *title, const char *help, char **items, int n, int *sel);
 u32  sui_text_view(const char *title, const char *help, const char *text);
 void sui_message(const char *title, const char *text);
+extern int sui_kb_side;                 /* smart tv: teclado acoplado a la izquierda (Buscar) */
+int  sui_kb_side_preview(const char *buf);
+extern int sui_kb_side_exit;             /* smart tv: el teclado de Buscar se cerro para ir al contenido (1 puntero+A, 2 cruceta) */
+int  ui_hint_bar(const char *const *it, int n);
+extern int ui_hint_hot, ui_hint_x0;   /* x0: donde empiezan los botones */   /* el puntero estaba sobre un boton de la barra de ayuda (ultimo dibujo) */
 int sui_text_input_ex(const char*,const char*,char*,int,const char*,const char*);
 int  sui_text_input(const char *title, const char *hint, char *buf, int max);
 int  sui_confirm(const char *title, const char *text);
@@ -110,6 +119,9 @@ typedef struct {
     char   err[256];
 } sh_resp_t;
 int   sh_net_ready(void);
+void  sh_net_retry(void);
+int   sh_net_up(void);     /* 1 si la red ya esta lista (no intenta nada) */
+void  sh_net_hold(int on);   /* 1: load_live no reintenta la red (arranque sin red) */
 int   sh_cfg_read(const char *name, char *buf, int sz);
 int   sh_cfg_write(const char *name, const char *value);
 char *sh_strdup(const char *s);
@@ -145,6 +157,7 @@ typedef struct {
     char avatar[768];
     char banner[768];
     char catart[768];
+    unsigned long catid; /* id de la categoria en Kick (0 si no se sabe) */
     char bio[256];
     int  viewers;
     int  followers;
@@ -276,8 +289,10 @@ void thumbs_pause(int p);                 /* 1 = no bajar nada (video a pantalla
 const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide */
 const kimg_t *emote_get(const char *url);  /* cola de emotes del chat (tambien durante el video) */
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
+void thumbs_trim(u32 keep_bytes);         /* smart tv: soltar lo que no esta a la vista */
 int  thumbs_pending(void);
 void thumbs_frame(void);
+unsigned thumbs_ready_gen(void);
 
 /* ---- reproductor (tvplayer.c) ---- */
 enum { TP_IDLE = 0, TP_CONNECTING, TP_BUFFERING, TP_PLAYING, TP_ERROR, TP_ENDED };
@@ -290,6 +305,17 @@ typedef struct {
     u8 *y, *u, *v;
 } tv_pic_t;
 void  tp_init(void);
+/* smart tv: pausa, volver al vivo, buscar en VOD/clip, calidad */
+int    tp_paused(void);
+int    tp_waiting(void);       /* abriendo/buscando: aun sin el primer cuadro nuevo (smart tv: indicador sobre el video) */
+void   tp_pause(int on);
+double tp_live_delay(void);   /* segundos detras del vivo (por pausas) */
+void   tp_go_live(void);
+double tp_duration(void);     /* clip/VOD: duracion total (0 si no se sabe) */
+double tp_position(void);     /* clip/VOD: posicion actual */
+void   tp_seek(double t);
+void   tp_set_quality(int q); /* 0 automatica, 1 liviana (160p), 2 solo audio */
+int    tp_quality(void);
 int   tp_play(const char *url, int vmode);
 /* clip: lista HLS en memoria (se copia), se corta a los dur_s segundos; termina en TP_ENDED */
 int   tp_play_clip(const char *playlist, int dur_s);

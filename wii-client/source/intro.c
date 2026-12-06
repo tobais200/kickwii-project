@@ -21,6 +21,7 @@
 #include <math.h>
 #include "gfx.h"
 #include "tv.h"
+#include "dlog.h"
 #include "intro_music_kwad.h"
 #include "intro_logo_kwa.h"
 
@@ -161,9 +162,8 @@ static void draw(int ms, int out_ms) {
         }
         gfx_text_c(&font_small, SCR_W/2, 350, net_done ? (net_res ? T("Conectado") : T("Sin red")) : T("Conectando..."), 0x5A5E64);
     }
-    /* pie: aviso y atribucion de la musica (CC BY 3.0) */
+    /* pie: atribucion de la musica (CC BY 3.0) */
     if (ms > 2200) {
-        gfx_text_c(&font_small, SCR_W/2, 430, T("App no oficial - no afiliada a Kick"), 0x45484D);
         gfx_text_c(&font_small, SCR_W/2, 448, T("M\xc3\xbasica: Debussy, Clair de lune - piano Laurens Goedhart (dominio p\xc3\xba" "blico)"), 0x45484D);
         gfx_text(&font_small, SCR_W-92, 18, T("A: saltar"), 0x45484D);
     }
@@ -187,16 +187,24 @@ int intro_run(void) {
             skip = 1;
             if (d & WPAD_BUTTON_B) intro_music_stop();
         }
-        int ready = (net_done || ms > MAX_NET_MS) && (skip || ms >= MIN_MS);
+        int ready = (net_done || ms > MAX_NET_MS - 350 - 250) && (skip || ms >= MIN_MS);   /* el fundido (350 ms) y ~250 ms de margen entran en el tope */
         if (ready && !tout) tout = gettime();
         int out_ms = tout ? (int)ticks_to_millisecs(gettime() - tout) : -1;
         draw(ms, out_ms);
         gfx_present();
         if (out_ms >= 350) break;
+        /* tope duro: si el proximo cuadro pasaria MAX_NET_MS sin red, se corta aca (en Dolphin los cuadros de la intro
+         * pueden tardar >100 ms y el fundido terminaba ~20.05 s) */
+        { static int prev_ms = 0; int now_ms = (int)ticks_to_millisecs(gettime() - t0), fdt = now_ms - prev_ms; prev_ms = now_ms; if (!net_done && now_ms + fdt >= MAX_NET_MS) break; }
     }
     if (net_th != LWP_THREAD_NULL) {
-        if (!net_done) { sui_busy("KickWii", T("Iniciando la red...")); while (!net_done) { ui_busy_tick(); VIDEO_WaitVSync(); } sui_busy_end(); }
-        LWP_JoinThread(net_th, NULL); net_th = LWP_THREAD_NULL;
+        /* r5: tope TOTAL de MAX_NET_MS contado desde t0 (-17 ms: un VSync de margen) (antes habia una segunda espera de hasta 20 s mas
+         * con "Iniciando la red...": 24-26 s sin red, ~40 s con la red colgada). Aqui ya se agoto el tope,
+         * asi que se sigue sin red; el hilo termina solo y si la red aparece despues, sh_net_up() lo nota. */
+        if (!net_done && ticks_to_millisecs(gettime() - t0) < MAX_NET_MS - 17) { sui_busy("KickWii", T("Iniciando la red...")); while (!net_done && ticks_to_millisecs(gettime() - t0) < MAX_NET_MS - 17) { ui_busy_tick(); VIDEO_WaitVSync(); } sui_busy_end(); }
+        if (net_done) LWP_JoinThread(net_th, NULL); else net_res = 0;
+        net_th = LWP_THREAD_NULL;
     }
+    dlog("intro: red %s a los %u ms (tope %d ms)", net_res ? "lista" : "NO disponible", (unsigned)ticks_to_millisecs(gettime() - t0), MAX_NET_MS);
     return net_res;
 }

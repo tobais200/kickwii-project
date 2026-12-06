@@ -446,6 +446,7 @@ static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int 
     return ok;
 }
 
+static volatile unsigned ready_gen = 0;
 static int pending_locked(void) {
     int n = 0;
     for (int i = 0; i < NSLOT; i++) if (slots[i].state == S_WANT || slots[i].state == S_LOADING) n++;
@@ -517,7 +518,7 @@ static void *thread(void *a) {
         }
         if (g != gen || slots[pick].state != S_LOADING) { free(im.px); }
         else if (!ok && paused && !emote) { free(im.px); slots[pick].state = S_WANT; }
-        else if (ok) { slots[pick].img = im; slots[pick].state = S_READY; img_bytes += im.w * im.h * 4; }
+        else if (ok) { slots[pick].img = im; slots[pick].state = S_READY; img_bytes += im.w * im.h * 4; ready_gen++; }
         else { free(im.px); slots[pick].state = S_FAIL; slots[pick].failures++; slots[pick].retry = gettime() + millisecs_to_ticks(emote ? (slots[pick].failures < 3 ? 4000 : 600000) : slots[pick].failures < 3 ? 5000 : 60000); }
         w->active = 0;
         LWP_MutexUnlock(mtx);
@@ -569,7 +570,8 @@ void thumbs_pause(int p) {
         ui_busy_tick(); usleep(10000);
     }
 }
-void thumbs_frame(void) { tick++; }   /* una vez por cuadro dibujado */
+void thumbs_frame(void) { tick++; }
+unsigned thumbs_ready_gen(void) { return ready_gen; }   /* smart tv: sube con cada imagen lista (teclado de Buscar redibuja el fondo) */
 
 static void drop_img(slot_t *s) {
     if (s->img.px) { img_bytes -= s->img.w * s->img.h * 4; free(s->img.px); }
@@ -664,6 +666,23 @@ const kimg_t *thumb_get(const char *path) { return get_impl(path, 0); }
 const kimg_t *emote_get(const char *url) { return get_impl(url, 2); }
 const kimg_t *emote_get_anim(const char *url, const kanim_t **anim) { return get_impl2(url, 1, anim); }
 
+/* Smart TV prototype: soltar miniaturas que ya no estan a la vista (no usadas en los ultimos
+ * cuadros) mientras la memoria de imagenes pase de keep_bytes, y cancelar descargas pendientes
+ * de tarjetas que se scrollearon fuera de la pantalla. Los emotes y lo visible no se tocan. */
+void thumbs_trim(u32 keep_bytes) {
+    u32 nm = now_ms();
+    LWP_MutexLock(mtx);
+    for (int i = 0; i < NSLOT; i++)
+        if (slots[i].state == S_WANT && !slots[i].emote && tick - slots[i].used > 3) { drop_img(&slots[i]); slots[i].state = S_FREE; }
+    while (img_bytes > keep_bytes) {
+        int v = -1;
+        for (int i = 0; i < NSLOT; i++) if (slots[i].state == S_READY && slots[i].img.px && !slots[i].emote && tick - slots[i].used > 3 &&
+                                            !(slots[i].anim && nm - slots[i].anim_used < 3000) && (v < 0 || slots[i].used < slots[v].used)) v = i;
+        if (v < 0) break;
+        drop_img(&slots[v]); drop_anim(&slots[v]); slots[v].state = S_FREE;
+    }
+    LWP_MutexUnlock(mtx);
+}
 void chat_anim_reset(void);
 void thumbs_flush(void) {
     int i;

@@ -143,16 +143,20 @@ void ui_spinner(int cx, int cy, int r) {
 static char toast_msg[200];
 static u64 toast_t = 0;
 void ui_toast(const char *msg) { utf8_copy(toast_msg, sizeof(toast_msg), msg); toast_t = gettime(); }
+static char notice_msg[200];
+void ui_notice(const char *msg) { if (msg && msg[0]) utf8_copy(notice_msg, sizeof(notice_msg), msg); else notice_msg[0] = 0; }
 
 int ui_toast_visible(void) {
     if (!toast_msg[0] || !toast_t) return 0;
     return ticks_to_millisecs(gettime() - toast_t) <= 4300;
 }
+static void draw_pill(const char *toast_msg, int a, int ybottom);
 void ui_draw_toast(int ybottom) {
-    if (!toast_msg[0] || !toast_t) return;
-    u32 ms = ticks_to_millisecs(gettime() - toast_t);
-    if (ms > 4300) return;
-    int a = ms > 4000 ? (4300 - ms) * 255 / 300 : 255;
+    u32 ms = toast_msg[0] && toast_t ? ticks_to_millisecs(gettime() - toast_t) : 99999;
+    if (ms <= 4300) draw_pill(toast_msg, ms > 4000 && !notice_msg[0] ? (4300 - ms) * 255 / 300 : 255, ybottom);
+    else if (notice_msg[0]) draw_pill(notice_msg, 255, ybottom);   /* aviso fijo (p. ej. sin red) */
+}
+static void draw_pill(const char *toast_msg, int a, int ybottom) {
     int maxw = SCR_W - 48; if (maxw > 560) maxw = 560;
     int textw = maxw - 34;
     char **ln = NULL; int nall = ui_wrap(&font_body, toast_msg, textw, &ln), i, tw = 0;
@@ -352,19 +356,125 @@ static void kbl(const char *fmt, ...) {
 #define KBT() ((unsigned)ticks_to_microsecs(gettime()))
 #endif
 
+/* ---- Smart TV prototype: teclado alfabetico acoplado a la izquierda (pantalla Buscar) ----
+ * Mismas teclas y mismos botones (A tecla, B borrar, + buscar, - cancelar, cruceta, teclado USB);
+ * solo cambia la disposicion: 6 columnas a-z/0-9 y las teclas especiales en dos filas. */
+int sui_kb_side = 0;
+int sui_kb_side_exit = 0;
+#define KB_SIDE_ROWS 7
+static const char *kb_row_any(int side, int row) {
+    static const char *sd_en[KB_SIDE_ROWS] = { "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz1234", "567890", "-_.'@#" };
+    static const char *sd_es[KB_SIDE_ROWS] = { "abcdef", "ghijkl", "mnopqr", "stuvwx", "yz1234", "567890", "\xf1-_.'@" };
+    if (side) return (ui_lang == LANG_ES ? sd_es : sd_en)[row];
+    return kb_rows_for(row);
+}
+static int kb_side_ok_icon = 0;   /* 1: la tecla Buscar del teclado lateral va solo con icono */
+static void kb_side_geom(int *px, int *py, int *pw, int *ph, int *fx, int *fy, int *fw, int *fh, int *kw, int *kh, int *gap, int *kx0, int *ky0, int *spx, int *swd, int *spy) {
+    *px = 16; *py = 60; *pw = gfx_widescreen() ? 300 : 250; *ph = SCR_H - 28 - *py;
+    *fx = *px; *fy = *py; *fw = *pw; *fh = 38;
+    *gap = 6; *kw = (*pw - 5 * *gap) / 6; *kh = 29; *kx0 = *px; *ky0 = *fy + *fh + 10;
+    int y1 = *ky0 + KB_SIDE_ROWS * (*kh + *gap) + 2, y2 = y1 + *kh + *gap, k;
+    int w3 = (*pw - 2 * *gap) / 3;
+    for (k = 0; k < K_NSPECIAL; k++) { spx[k] = *px; swd[k] = 0; spy[k] = y2; }
+    spx[K_SPACE] = *px; spx[K_BACK] = *px + w3 + *gap; spx[K_CLEAR] = *px + 2 * (w3 + *gap);
+    swd[K_SPACE] = swd[K_BACK] = swd[K_CLEAR] = w3; spy[K_SPACE] = spy[K_BACK] = spy[K_CLEAR] = y1;
+    int order[4], n = 0; order[n++] = K_SHIFT; if (kb_has_accent()) order[n++] = K_ACCENT; order[n++] = K_CANCEL; order[n++] = K_OK;
+    /* r6: anchos segun la etiqueta traducida (antes 4 iguales de ~70 px: "Such\xe2\x80\xa6"/"Cher\xe2\x80\xa6" en de/fr).
+     * Primero con font_bold; si no entra, con font_small (ui_button cambia solo de fuente); si tampoco,
+     * Buscar queda solo con el icono. El sobrante se reparte parejo. */
+    const char *lab[K_NSPECIAL] = { 0 };
+    lab[K_SHIFT] = T("Mayus"); lab[K_ACCENT] = "\xc3\xa1\xc3\xa9"; lab[K_CANCEL] = T("Cancelar"); lab[K_OK] = T("Buscar");
+    int icon = *kh * 9 / 20 + 8, want[4], sum = 0, pass;
+    kb_side_ok_icon = 0;
+    for (pass = 0; pass < 3; pass++) {
+        const Font *f = pass == 0 ? &font_bold : &font_small;
+        sum = (n - 1) * *gap;
+        for (k = 0; k < n; k++) {
+            int q = order[k], tw = (q == K_OK && pass == 2) ? 0 : gfx_text_w(f, lab[q]);
+            want[k] = tw + 12 + (q == K_OK ? icon - (tw ? 0 : 8) : 0);
+            if (want[k] < 34) want[k] = 34;
+            sum += want[k];
+        }
+        if (sum <= *pw) break;
+    }
+    if (pass >= 3) pass = 2;
+    kb_side_ok_icon = pass == 2;
+    int extra = *pw - sum, x = *px;
+    for (k = 0; k < n; k++) {
+        int w = want[k] + (extra > 0 ? extra / n + (k < extra % n ? 1 : 0) : 0);
+        if (k == n - 1) w = *px + *pw - x;   /* la ultima llega justo al borde */
+        spx[order[k]] = x; swd[order[k]] = w; spy[order[k]] = y2; x += w + *gap;
+    }
+}
+/* teclado acoplado sin foco (pantalla Buscar cuando no se esta escribiendo). Devuelve 1 si se toco. */
+int sui_kb_side_preview(const char *buf) {
+    int px, py, pw, ph, fx, fy, fw, fh, kw, kh, gap, kx0, ky0, spx[K_NSPECIAL], swd[K_NSPECIAL], spy[K_NSPECIAL], i, k;
+    const char *sl[K_NSPECIAL] = { T("Espacio"), T("Borrar"), T("Limpiar"), T("Mayus"), "\xc3\xa1\xc3\xa9", T("Cancelar"), T("Buscar"), T("Emotes") };
+    kb_side_geom(&px, &py, &pw, &ph, &fx, &fy, &fw, &fh, &kw, &kh, &gap, &kx0, &ky0, spx, swd, spy);
+    (void)ph;
+    gfx_rrect(fx, fy, fw, fh, 8, 0x1A1C20, 255);
+    gfx_rframe(fx, fy, fw, fh, 8, 1, C_LINE, 255);
+    gfx_icon(IC_SEARCH, fx + 22, fy + fh / 2, 16, C_DIM);
+    if (buf && buf[0]) gfx_text_fit(&font_title, fx + 42, fy + 6, buf, C_TEXT, fw - 54);
+    else gfx_text(&font_body, fx + 44, fy + 11, T("Canal o slug"), C_FAINT);
+    u32 sd = UI.down; int sc = UI.consumed; UI.down = 0;
+    for (i = 0; i < KB_SIDE_ROWS; i++) for (k = 0; k < 6; k++) {
+        unsigned char ch = (unsigned char)kb_row_any(1, i)[k]; char lb[4] = { 0 };
+        if (ch < 0x80) lb[0] = ch; else { lb[0] = 0xC0 | (ch >> 6); lb[1] = 0x80 | (ch & 0x3F); }
+        ui_button(kx0 + k * (kw + gap), ky0 + i * (kh + gap), kw, kh, lb, 0, BS_GHOST, 0);
+    }
+    for (k = 0; k < K_EMOTE; k++) {
+        if (!swd[k]) continue;
+        ui_button(spx[k], spy[k], swd[k], kh, (k == K_OK && kb_side_ok_icon) ? NULL : sl[k], k == K_OK ? IC_SEARCH : (k == K_BACK ? IC_BACK : 0), k == K_OK ? BS_ACCENT : BS_GHOST, 0);
+    }
+    UI.down = sd; UI.consumed = sc;
+    return ui_click(px, py, pw, spy[K_OK] + kh - py);
+}
+/* barra inferior de ayuda estilo Smart TV: (glifo, texto) por par, alineada a la derecha.
+ * Cada ayuda tambien se puede tocar con el puntero; devuelve su indice o -1. */
+int ui_hint_hot = 0, ui_hint_x0 = 0;
+int ui_hint_bar(const char *const *it, int n) {
+    int y = SCR_H - 26, i, tot = 0, hit = -1;
+    ui_hint_hot = 0;
+    gfx_rect(0, y, SCR_W, 26, 0x000000);
+    for (i = 0; i < n; i++) tot += 22 + gfx_text_w(&font_small, it[2 * i + 1]) + 18;
+    int x = SCR_W - 12 - tot;
+    if (x < 8) x = 8;
+    ui_hint_x0 = x - 4;
+    for (i = 0; i < n; i++) {
+        int lw = gfx_text_w(&font_small, it[2 * i + 1]), w = 22 + lw;
+        int hov = ui_hover(x - 4, y, w + 8, 26);
+        if (hov) ui_hint_hot = 1;
+        gfx_ring(x + 8, y + 13, 9, 1, hov ? C_ACCENT : C_DIM, 255);
+        if (it[2 * i][0] == 1 || it[2 * i][0] == 2) {   /* smart tv: flecha de la cruceta (arriba / abajo) */
+            u32 c = hov ? C_ACCENT : C_TEXT; int cx = x + 8, cy = y + 13;
+            if (it[2 * i][0] == 1) gfx_tri(cx, cy - 4, cx + 5, cy + 3, cx - 5, cy + 3, c);
+            else gfx_tri(cx - 5, cy - 3, cx + 5, cy - 3, cx, cy + 4, c);
+        } else
+        gfx_text_c(&font_small, x + 8, y + 5, it[2 * i], hov ? C_ACCENT : C_TEXT);
+        gfx_text(&font_small, x + 22, y + 5, it[2 * i + 1], hov ? C_TEXT : C_DIM);
+        if (ui_click(x - 4, y, w + 8, 26)) hit = i;
+        x += w + 18;
+    }
+    return hit;
+}
+
 int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,const char *accept,const char *placeholder) {
     int r = 1, c = 0, shift = 0, accent = 0, len = strlen(buf), done = -1, i, k;
+    const int side = sui_kb_side;
+    const int KR = side ? KB_SIDE_ROWS : KB_ROWS, KC = side ? 6 : 10, KN = KR * KC;
+#define krow(i) kb_row_any(side, (i))
     int px = (SCR_W-592)/2, py = 40, pw = 592, ph = 404;   /* 20 px mas: la ayuda ya no pisa la ultima fila */
     const char *sl[K_NSPECIAL] = { T("Espacio"), T("Borrar"), T("Limpiar"), T("Mayus"), "áé", T("Cancelar"), T("Buscar"), T("Emotes") };
     /* widths: with the accent key, Space shrinks so the row still fits */
-    const int NK = KB_ROWS * 10 + K_NSPECIAL;
+    const int NK = KN + K_NSPECIAL;
     /* geometria fija del teclado */
     int fx = px + 20, fy = py + 76, fw = pw - 40, fh = 44;
-    int kw = 50, kh = 42, gap = 6, kx0 = px + (pw - (10 * kw + 9 * gap)) / 2, ky0 = py + 136;
+    int kw = 50, kh = 42, gap = 6, kx0 = px + (pw - (KC * kw + (KC - 1) * gap)) / 2, ky0 = py + 136;
     int spx[K_NSPECIAL] = { 0 }, swd[K_NSPECIAL] = { 0 };
     {
         int has0 = sui_kb_emote_hook != NULL, nsp0 = has0 ? K_NSPECIAL : K_EMOTE, use_acc = kb_has_accent();
-        int rowW = 10 * kw + 9 * gap, pad, cnt = 0, sum, kk2;
+        int rowW = KC * kw + (KC - 1) * gap, pad, cnt = 0, sum, kk2;
         /* widths follow the translated labels (+ icon room on Back/Search) so nothing is clipped in any language */
         for (kk2 = 0; kk2 < nsp0; kk2++) if (!(kk2 == K_ACCENT && !use_acc)) cnt++;
         for (pad = 22; ; pad -= 2) {
@@ -390,13 +500,18 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         int sx = kx0;
         for (k = 0; k < nsp0; k++) {
             if (k == K_ACCENT && !use_acc) { spx[k] = sx; continue; }
-            if (k == K_EMOTE) sx = kx0 + 10 * kw + 9 * gap - sw[k];
+            if (k == K_EMOTE) sx = kx0 + KC * kw + (KC - 1) * gap - sw[k];
             spx[k] = sx; sx += sw[k] + gap;
         }
     }
-    int sy = ky0 + KB_ROWS * (kh + gap) + 4;
+    int sy = ky0 + KR * (kh + gap) + 4;
+    int spy[K_NSPECIAL], spy_max = sy;
+    for (k = 0; k < K_NSPECIAL; k++) spy[k] = sy;
+    if (side) { kb_side_geom(&px, &py, &pw, &ph, &fx, &fy, &fw, &fh, &kw, &kh, &gap, &kx0, &ky0, spx, swd, spy); spy_max = spy[K_OK]; sy = spy[K_SPACE]; r = 0; }
     int need_full = 1, have_snap = 0;
-    unsigned char kst[KB_ROWS * 10 + K_NSPECIAL];
+    unsigned th_gen = thumbs_ready_gen(); u64 th_t = 0;   /* smart tv: fondo de Buscar con imagenes que llegan despues */
+    if (side) sui_kb_side_exit = 0;
+    unsigned char kst[64];
     unsigned kb_hash = 0; int kb_phase = -1, pcx = -1000, pcy = -1000, pcv = 0, pshift = 0, paccent = 0;
     memset(kst, 0xFF, sizeof kst);
 #ifdef KBD_BENCH
@@ -430,26 +545,37 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
             }
         }
         if (d & WPAD_BUTTON_HOME) done = 0;
-        if (d & WPAD_BUTTON_UP)    r = (r + KB_ROWS) % (KB_ROWS + 1);
-        if (d & WPAD_BUTTON_DOWN)  r = (r + 1) % (KB_ROWS + 1);
+        if (side) {   /* las miniaturas/avatares del fondo (Directos destacados) llegan despues: redibujar la capa fija */
+            unsigned g = thumbs_ready_gen(); u64 tn = gettime();
+            if (g != th_gen && (!th_t || ticks_to_millisecs(tn - th_t) >= 300)) { th_gen = g; th_t = tn; need_full = 1; }
+            /* puntero sobre el contenido de la derecha: redibujar el fondo para que se vea el marco de hover */
+            static int out_was = 0, ox = -1000, oy = -1000; static u64 out_t = 0;
+            int out = in_ptr.valid && (in_ptr.x >= px + pw + 14 || in_ptr.y < py - 8);
+            if ((out != out_was || (out && (abs(in_ptr.x - ox) + abs(in_ptr.y - oy) >= 4))) && (!out_t || ticks_to_millisecs(tn - out_t) >= 120)) {
+                out_was = out; ox = in_ptr.x; oy = in_ptr.y; out_t = tn; need_full = 1;
+            }
+        }
+        if (d & WPAD_BUTTON_UP)    r = (r + KR) % (KR + 1);
+        if (d & WPAD_BUTTON_DOWN)  r = (r + 1) % (KR + 1);
         int has_emo = sui_kb_emote_hook != NULL, nsp = has_emo ? K_NSPECIAL : K_EMOTE;
         const int *sw = swd;
-        int cols = (r == KB_ROWS) ? nsp : 10;
+        int cols = (r == KR) ? nsp : KC;
         if (c >= cols) c = cols - 1;
-        if (d & WPAD_BUTTON_LEFT)  do { c = (c + cols - 1) % cols; } while (r == KB_ROWS && c == K_ACCENT && !kb_has_accent());
-        if (d & WPAD_BUTTON_RIGHT) do { c = (c + 1) % cols; } while (r == KB_ROWS && c == K_ACCENT && !kb_has_accent());
-        if (r == KB_ROWS && c == K_ACCENT && !kb_has_accent()) c = (c + 1) % cols;
+        if (d & WPAD_BUTTON_LEFT)  do { c = (c + cols - 1) % cols; } while (r == KR && c == K_ACCENT && !kb_has_accent());
+        if ((d & WPAD_BUTTON_RIGHT) && side && r < KR && c == cols - 1) { sui_kb_side_exit = 2; done = 0; d &= ~WPAD_BUTTON_RIGHT; }   /* smart tv: Derecha desde la ultima columna -> canales / destacados */
+        if (d & WPAD_BUTTON_RIGHT) do { c = (c + 1) % cols; } while (r == KR && c == K_ACCENT && !kb_has_accent());
+        if (r == KR && c == K_ACCENT && !kb_has_accent()) c = (c + 1) % cols;
         if (d & WPAD_BUTTON_PLUS)  done = 1;
         if (d & WPAD_BUTTON_MINUS) done = 0;
         if (d & WPAD_BUTTON_B)     kb_back(buf, &len);
         int fire = -1;   /* tecla activada por A (puntero o foco) */
 
         /* ---- logica de teclas: puntero encima -> foco; A sobre una tecla ---- */
-        for (i = 0; i < KB_ROWS; i++) for (k = 0; k < 10; k++) {
+        for (i = 0; i < KR; i++) for (k = 0; k < KC; k++) {
             int x = kx0 + k * (kw + gap), y = ky0 + i * (kh + gap);
             if (ui_hover(x, y, kw, kh)) { r = i; c = k; }
             if (ui_click(x, y, kw, kh)) {
-                unsigned char ch = (unsigned char)kb_rows_for(i)[k];
+                unsigned char ch = (unsigned char)krow(i)[k];
                 if (accent) { int m = kb_accent_apply(ch, shift); if (m) { ch = (unsigned char)m; accent = 0; } else if (shift) ch = kb_upper(ch); }
                 else if (shift) ch = kb_upper(ch);
                 fire = 1000 + ch;
@@ -457,8 +583,8 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         }
         for (k = 0; k < nsp; k++) {
             if (k == K_ACCENT && !kb_has_accent()) continue;
-            if (ui_hover(spx[k], sy, sw[k], kh)) { r = KB_ROWS; c = k; }
-            if (ui_click(spx[k], sy, sw[k], kh)) fire = k;
+            if (ui_hover(spx[k], spy[k], sw[k], kh)) { r = KR; c = k; }
+            if (ui_click(spx[k], spy[k], sw[k], kh)) fire = k;
         }
         /* si el puntero salio de una tecla, el foco queda donde estaba */
 
@@ -478,6 +604,19 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
 #ifdef KBD_BENCH
                 unsigned kq0 = KBT();
 #endif
+                if (side) {
+                    ui_backdrop(0);
+                    gfx_rect(0, py - 8, px + pw + 14, SCR_H - 26 - (py - 8), C_BG);
+                    gfx_rrect(fx, fy, fw, fh, 8, 0x1A1C20, 255);
+                    gfx_rframe(fx, fy, fw, fh, 8, 2, C_ACCENT, 255);
+                    gfx_icon(IC_SEARCH, fx + 22, fy + fh / 2, 16, C_DIM);
+                    { const char *hb[] = { "A", T("Escribir"), "B", T("Borrar"), "+", T("Buscar"), "-", T("Cancelar") }; u32 sd = UI.down; UI.down = 0; ui_hint_bar(hb, 4); UI.down = sd; }
+                    gfx_noclip();
+                    if (kb_snap) { memcpy(kb_snap, canvas, SCR_W * SCR_H * sizeof(u32)); have_snap = 1; }
+                    kb_rect_add(L, &nl, 0, 0, SCR_W, SCR_H);
+                    memset(kst, 0xFF, sizeof kst);
+                    goto kb_static_done;
+                }
                 ui_backdrop(170);
 #ifdef KBD_BENCH
                 unsigned kq1 = KBT();
@@ -498,17 +637,18 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
 #endif
                 kb_rect_add(L, &nl, 0, 0, SCR_W, SCR_H);
                 memset(kst, 0xFF, sizeof kst);
+                kb_static_done: ;
             } else if (have_snap) {
                 if (ptr_chg) { if (pcv) KB_CURSOR_RECT(L, &nl, pcx, pcy); if (in_ptr.valid) KB_CURSOR_RECT(L, &nl, in_ptr.x, in_ptr.y); }
                 if (text_chg) kb_rect_add(L, &nl, fx, fy, fx + fw, fy + fh);
-                if (shift != pshift || accent != paccent) kb_rect_add(L, &nl, kx0 - 3, ky0 - 3, kx0 + 10 * kw + 9 * gap + 3, sy + kh + 4);
+                if (shift != pshift || accent != paccent) kb_rect_add(L, &nl, kx0 - 3, ky0 - 3, kx0 + KC * kw + (KC - 1) * gap + 3, spy_max + kh + 4);
             }
             /* estado de cada tecla: bit0 foco, bit1 puntero encima, bit2 apretada */
             if (have_snap || !kb_snap) for (i = 0; i < NK; i++) {
                 int x, y, w;
-                if (i < KB_ROWS * 10) { x = kx0 + (i % 10) * (kw + gap); y = ky0 + (i / 10) * (kh + gap); w = kw; }
-                else { int kk = i - KB_ROWS * 10; if (kk >= nsp || (kk == K_ACCENT && !kb_has_accent())) { kst[i] = 0; continue; } x = spx[kk]; y = sy; w = sw[kk]; }
-                int foc = i < KB_ROWS * 10 ? (r == i / 10 && c == i % 10) : (r == KB_ROWS && c == i - KB_ROWS * 10);
+                if (i < KN) { x = kx0 + (i % KC) * (kw + gap); y = ky0 + (i / KC) * (kh + gap); w = kw; }
+                else { int kk = i - KN; if (kk >= nsp || (kk == K_ACCENT && !kb_has_accent())) { kst[i] = 0; continue; } x = spx[kk]; y = spy[kk]; w = sw[kk]; }
+                int foc = i < KN ? (r == i / KC && c == i % KC) : (r == KR && c == i - KN);
                 int hov = ui_hover(x, y, w, kh);
                 unsigned char st = (foc ? 1 : 0) | (hov ? 2 : 0) | (hov && (in_ptr.held & WPAD_BUTTON_A) ? 4 : 0);
                 if (st != kst[i]) { kst[i] = st; if (!need_full && shift == pshift) kb_rect_add(L, &nl, x - 3, y - 3, x + w + 3, y + kh + 4); }
@@ -537,23 +677,23 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
                     /* teclas que tocan el rectangulo */
                     for (i = 0; i < NK; i++) {
                         int x, y, w; const char *lab; char lb[4] = { 0 }; int ic = 0, st = BS_NORMAL, foc;
-                        if (i < KB_ROWS * 10) {
-                            int ri = i / 10, ci = i % 10;
+                        if (i < KN) {
+                            int ri = i / KC, ci = i % KC;
                             x = kx0 + ci * (kw + gap); y = ky0 + ri * (kh + gap); w = kw;
                             if (!kb_isect(R, x - 3, y - 3, x + w + 3, y + kh + 4)) continue;
-                            unsigned char ch = kb_rows_for(ri)[ci];
+                            unsigned char ch = krow(ri)[ci];
                             if (shift) ch = kb_upper(ch);
                             if (ch < 0x80) lb[0] = ch; else { lb[0] = 0xC0 | (ch >> 6); lb[1] = 0x80 | (ch & 0x3F); }
                             lab = lb; foc = (r == ri && c == ci);
                         } else {
-                            int kk = i - KB_ROWS * 10;
+                            int kk = i - KN;
                             if (kk >= nsp) continue;
                             if (kk == K_ACCENT && !kb_has_accent()) continue;
-                            x = spx[kk]; y = sy; w = sw[kk];
+                            x = spx[kk]; y = spy[kk]; w = sw[kk];
                             if (!kb_isect(R, x - 3, y - 3, x + w + 3, y + kh + 4)) continue;
                             st = kk == K_OK ? BS_ACCENT : ((kk == K_SHIFT && shift) || (kk == K_ACCENT && accent) ? BS_ACCENT : BS_NORMAL);
                             ic = kk == K_OK ? IC_SEARCH : (kk == K_BACK ? IC_BACK : 0);
-                            lab = kk == K_OK ? accept : sl[kk]; foc = (r == KB_ROWS && c == kk);
+                            lab = kk == K_OK ? ((side && kb_side_ok_icon) ? NULL : accept) : sl[kk]; foc = (r == KR && c == kk);
                         }
                         { u32 sd = UI.down; UI.down = 0; ui_button(x, y, w, kh, lab, ic, st, foc); UI.down = sd; }
                     }
@@ -598,10 +738,15 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         }
 #endif
 
+        /* smart tv: A con el puntero fuera del teclado (canales, destacados, pestañas) cierra el teclado
+           y el clic pasa a la pantalla Buscar; antes escribia la tecla enfocada */
+        if (side && fire < 0 && (d & WPAD_BUTTON_A) && !UI.consumed && in_ptr.valid && (in_ptr.x >= px + pw + 14 || in_ptr.y < py - 8)) {
+            sui_kb_side_exit = 1; done = 0; d &= ~WPAD_BUTTON_A;
+        }
         if (fire < 0 && (d & WPAD_BUTTON_A) && !UI.consumed)
-            fire = r < KB_ROWS ? -2 : c;
+            fire = r < KR ? -2 : c;
         if (fire == -2) {
-            unsigned char ch = (unsigned char)kb_rows_for(r)[c];
+            unsigned char ch = (unsigned char)krow(r)[c];
             if (accent) {
                 int m = kb_accent_apply(ch, shift);
                 if (m) { ch = (unsigned char)m; accent = 0; }
@@ -637,6 +782,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         }
     }
     gfx_ui_cache_invalidate();
+#undef krow
     return done == 1;
 }
 

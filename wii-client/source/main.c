@@ -8,6 +8,7 @@
  * ni a Nintendo.
  */
 #define _GNU_SOURCE
+#include "hwcompat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,22 +31,22 @@ static int chat_write_pressed,watch_social_pressed;
 #include "catalog.h"
 
 /* ---------------------------------------------------------------- layout (640/854x480) */
-#define TOP_H    48
-#define SB_W     150
-#define MX       (SB_W + 12)
-#define MW       (SCR_W - MX - 10)
+#define TOP_H    52
+#define SB_W     0
+#define MX       16
+#define MW       (SCR_W - 32)
 #define HDR_Y    (TOP_H + 8)
 #define CHIP_Y   (TOP_H + 36)
 #define GRID_Y   (TOP_H + 66)
-#define GRID_H   (SCR_H - GRID_Y)
+#define GRID_H   (SCR_H - 26 - GRID_Y)
 #define CW       ((MW-(COLS-1)*CGAP_X)/COLS)
 #define TH       (CW*9/16)
 #define CH       (TH + 56)
-#define CGAP_X   20
+#define CGAP_X   16
 #define CGAP_Y   14
-#define COLS     (gfx_widescreen()?3:2)
+#define COLS     (gfx_widescreen()?4:3)
 
-enum { SCR_HOME = 0, SCR_SEARCH, SCR_CHAN, SCR_WATCH, SCR_BROWSE, SCR_CLIPS, SCR_VODS };
+enum { SCR_HOME = 0, SCR_SEARCH, SCR_CHAN, SCR_WATCH, SCR_BROWSE, SCR_CLIPS, SCR_VODS, SCR_LIVE, SCR_FOLLOW };
 static int screen = SCR_HOME, prev_screen = SCR_HOME;
 static int fat_ok = 0, quit = 0;
 
@@ -54,7 +55,14 @@ static char live_after[160] = "";
 static int live_more = 0, live_loaded = 0;
 static char live_err[220] = "";
 static int *flt = NULL, nflt = 0, nhidden = 0;
-static char cats[8][48],catsart[8][768]; static int ncats = 0, cat_sel = 0;
+static char cats[8][48],catsart[8][768]; static unsigned long catsid[8]; static int ncats = 0, cat_sel = 0;
+/* smart tv: Inicio con tiras de directos por categoria (las 4 principales). Se piden de a una, solo cuando la fila
+   entra en pantalla; las miniaturas se cargan al dibujar cada tarjeta visible (cache LRU de thumbs.c). */
+#define NSTRIP 4
+#define STRIP_N 12
+static klist_t hstrip[NSTRIP]; static int hstrip_state[NSTRIP], hstrip_sel[NSTRIP]; static char hstrip_name[NSTRIP][48];
+static unsigned long hstrip_id[NSTRIP]; static u64 hstrip_next[NSTRIP]; static int strip_want = -1;
+static void strips_reset(void) { int k; for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; hstrip_name[k][0] = 0; hstrip_id[k] = 0; hstrip_next[k] = 0; } strip_want = -1; }
 static int bsel=0,b_act=0,rec_pick=-1,watch_details=1;
 static u64 layout_grace = 0;
 static int watch_chat_started = 0;
@@ -64,7 +72,7 @@ static char browse_query[64];
 static kc_category active_category;
 #define BCOLS (gfx_widescreen()?6:4)
 #define BCW ((MW-(BCOLS-1)*12)/BCOLS)
-#define BCH (BCW+46)
+#define BCH ((BCW*5/4)>160?160:(BCW*5/4))
 static void browse_sync(void) {
     kc_status st;kc_status_get(&st);
     if(browse_gen==st.gen && browse_mature==k_show_mature)return;
@@ -116,8 +124,8 @@ static void browse_scroll(int dr) {
 static void browse_edge_scroll(void) {
     if(!in_ptr.valid||browse_n<=BCOLS*2)return;
     int dr=0;
-    if(ui_hover(MX,SCR_H-36,MW,36))dr=1;              /* borde de abajo (pie de la grilla) */
-    else if(ui_hover(MX,118,MW,20))dr=-1;              /* borde de arriba (entre el estado y la grilla) */
+    if(ui_hover(MX,SCR_H-40,MW,14))dr=1;              /* borde de abajo (pie de la grilla) */
+    else if(ui_hover(MX,70,MW,8))dr=-1;              /* borde de arriba (entre el estado y la grilla) */
     if(!dr){browse_edge_t=0;return;}
     u64 now=gettime();
     if(browse_edge_t&&ticks_to_millisecs(now-browse_edge_t)<300)return;
@@ -200,7 +208,7 @@ static void rebuild_filter(void) {
     for (i = 0; i < live.n && ncats < 8; i++) {
         if (hidden_by_filter(&live.v[i]) || !live.v[i].cat[0]) continue;
         for (j = 0; j < ncats; j++) if (!strcmp(cats[j], live.v[i].cat)) break;
-        if (j == ncats) {snprintf(cats[ncats],sizeof(cats[0]),"%s",live.v[i].cat);snprintf(catsart[ncats],sizeof(catsart[0]),"%s",live.v[i].catart);ncats++;}
+        if (j == ncats) {snprintf(cats[ncats],sizeof(cats[0]),"%s",live.v[i].cat);snprintf(catsart[ncats],sizeof(catsart[0]),"%s",live.v[i].catart);catsid[ncats]=live.v[i].catid;ncats++;}
     }
     if (cat_sel < 0 || cat_sel > ncats) cat_sel = 0;
     for (i = 0; i < live.n; i++) {
@@ -225,7 +233,21 @@ static const kstream_t *filtered_stream(int i) {
 }
 
 /* ---------------------------------------------------------------- red (a pedido) */
+static const char *net_notice = NULL;   /* aviso fijo de "sin red": queda hasta que la red aparece; Actualizar lo oculta mientras reintenta */
+static void net_notice_update(void) {
+    if (!net_notice) return;
+    if (sh_net_up()) { net_notice = NULL; ui_notice(NULL); dlog("red: lista, se quita el aviso fijo"); }
+    else ui_notice(net_notice);
+}
+/* r7: con el aviso fijo de "sin red" activo, los errores de red al cargar listas no salen como toast
+ * (el toast tapaba el aviso ~4 s; el error ya queda escrito en la pantalla) */
+static void net_err_toast(const char *err) {
+    if (net_notice && !sh_net_up()) { dlog("red: aviso fijo activo, sin toast: %s", err); return; }
+    ui_toast(err);
+}
 static void load_live(int reset) {
+    if (net_notice) ui_notice(NULL);
+    sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
     ui_backdrop_suspend(1);
     char err[220] = "";
     int more = 0;
@@ -235,6 +257,7 @@ static void load_live(int reset) {
         /* busy_draw()/curl progress can re-enter draw_home(): never leave stale
            filter indices pointing into a cleared or partially rebuilt list. */
         free(flt); flt = NULL; nflt = nhidden = ncats = 0;
+        strips_reset();
         live_more = 0; cat_sel = sel = 0; scroll = scroll_t = 0;
         klist_clear(&live); live_after[0] = 0;
     }
@@ -248,11 +271,12 @@ static void load_live(int reset) {
     live_loaded = 1;
     live_more = r > 0 && more;
     snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     LOG("live: r=%d n=%d more=%d mock=%d err=%s", r, live.n, live_more, k_last_mock, err);
     rebuild_filter();
     sui_busy_end();
     ui_backdrop_suspend(0);
+    net_notice_update();
 }
 
 static void check_server(void) {
@@ -285,7 +309,7 @@ static void open_channel(const kstream_t *from, const char *slug) {
     int r; BUSY(r = kw_channel(slug, &chan, err, sizeof(err)));
     sui_busy_end();
     snprintf(chan_err, sizeof(chan_err), "%s", r < 0 ? err : "");
-    if (r < 0 && !from) { ui_toast(err); return; }
+    if (r < 0 && !from) { net_err_toast(err); return; }
     LOG("channel %s: r=%d live=%d viewers=%d cat=%s err=%s", slug, r, chan.live, chan.viewers, chan.cat, err);
     vods_loaded = 0; vod_sel = 0; vod_row_pg = 0; vods_err[0] = 0;
     if (r >= 0 || chan.slug[0]) {
@@ -350,6 +374,7 @@ static void stop_watch(void) { chat_stop();tp_stop(); playing = 0; thumbs_pause(
 static kcliplist_t clips;
 static int clip_period = 2, clip_sel = 0, clips_loaded = 0, cl_act = 0, cl_arg = 0;
 static int watching_media(void) { return watching_clip || watching_vod; }
+static double media_pts0 = -1;      /* primer pts de un clip/VOD (barra de progreso) */
 static int poll_sel = 0;
 static char clips_for[48] = "", clips_err[220] = "";
 static kclip_t cur_clip;
@@ -409,7 +434,7 @@ static void more_clips(void) {
     sui_busy("KickWii", T("Cargando clips..."));
     BUSY(r = kw_clips(chan.slug, clip_period, &clips, err, sizeof(err)));
     sui_busy_end();
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     LOG("clips more: r=%d n=%d", r, clips.n);
 }
 static void start_clip(int i) {
@@ -432,7 +457,7 @@ static void start_clip(int i) {
     thumbs_pause(1);
     tp_play_clip(pl, c->duration);
     free(pl);
-    watching_clip = 1; watch_details = 0; watch_chat_started = 0;
+    watching_clip = 1; watch_details = 0; watch_chat_started = 0; media_pts0 = -1;
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
@@ -482,29 +507,11 @@ static void start_vod(int i) {
     if (playing) tp_stop();
     tp_play_vod(url, v->duration);
     free(url);
-    watching_vod = 1; watching_clip = 0; watch_details = 0; watch_chat_started = 0;
+    watching_vod = 1; watching_clip = 0; watch_details = 0; watch_chat_started = 0; media_pts0 = -1;
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
     LOG("play vod %s (%d s)", v->id, v->duration);
-}
-
-static void do_search(void) {
-    char q[48];
-    snprintf(q, sizeof(q), "%s", search_q);
-    if (!sui_text_input(T("Buscar en Kick"), T("Escrib\xc3\xad el nombre de un canal o su slug (kick.com/slug). +: buscar"), q, sizeof(q) - 1)) return;
-    char *p = q; while (*p == ' ') p++;
-    int n = strlen(p); while (n && p[n - 1] == ' ') p[--n] = 0;
-    if (!*p) return;
-    snprintf(search_q, sizeof(search_q), "%s", p);
-    klist_clear(&results); rsel = 0; rscroll = 0;
-    char err[220] = "";
-    sui_busy(T("Buscar"), T("Buscando canales..."));
-    int r; BUSY(r = kw_search(search_q, &results, err, sizeof(err)));
-    sui_busy_end();
-    snprintf(search_err, sizeof(search_err), "%s", r < 0 ? err : "");
-    LOG("search '%s': r=%d err=%s", search_q, r, err);
-    screen = SCR_SEARCH;
 }
 
 /* ---------------------------------------------------------------- dibujo: piezas */
@@ -560,137 +567,561 @@ static void wordmark(int x, int y) {
     text_bold(&font_small, x + w + 2, y + 9, "wii", C_TEXT);
 }
 
-/* ---------------------------------------------------------------- barra superior + lateral */
-enum { TB_NONE = 0, TB_HOME, TB_SEARCH, TB_SETTINGS, TB_BROWSE, TB_ACCOUNT };
-static int topbar(void) {
-    int act = TB_NONE;
-    gfx_rect(0, 0, SCR_W, TOP_H, C_BG2);
-    gfx_rect(0, TOP_H - 1, SCR_W, 1, 0x000000);
-    wordmark(14, 10);
-    if (ui_click(10, 4, 110, 40)) act = TB_HOME;
-    /* Cat. button and account chip grow with the translated label; the search box takes what is left. */
-    int catw = gfx_text_w(&font_bold, T("Cat.")) + 16; if (catw < 44) catw = 44;
-    const char *alab = auth_ready() ? auth_login() : (auth_has_session() ? (auth_login()[0] ? auth_login() : T("Cuenta")) : T("Entrar"));
-    int acw = gfx_text_w(&font_small, alab) + 40; if (acw < 84) acw = 84; if (acw > 124) acw = 124;
-    int acx = SCR_W - 168 - acw;
-    if(ui_button(110,10,catw,28,T("Cat."),0,BS_NORMAL,screen==SCR_BROWSE))act=TB_BROWSE;
-    /* buscador */
-    int sx = 110 + catw + 6, sw = acx - 8 - sx, sy = 10, sh = 28;
-    int hov = ui_hover(sx, sy, sw, sh);
-    gfx_rrect(sx, sy, sw, sh, 8, C_PANEL, 255);
-    gfx_rframe(sx, sy, sw, sh, 8, 1, hov ? C_ACCENT : C_LINE, 255);
-    gfx_text_fit(&font_small, sx + 12, sy + 6, search_q[0] ? search_q : T("Buscar canal o slug..."), search_q[0] ? C_TEXT : C_FAINT, sw - 60);
-    gfx_rrect(sx + sw - 36, sy, 36, sh, 8, C_PANEL2, 255);
-    gfx_icon(IC_SEARCH, sx + sw - 18, sy + sh / 2, 14, C_TEXT);
-    if (ui_click(sx, sy, sw, sh)) act = TB_SEARCH;
-    /* estado del servidor */
-    u32 dc = !k_server[0] ? C_WARN : (k_server_ok ? (k_last_mock ? C_WARN : C_ACCENT) : C_LIVE);
-    const char *dl = !k_server[0] ? T("Directo") : (k_server_ok ? (k_last_mock ? T("DEMO") : T("LAN")) : T("Sin servidor"));
-    gfx_circle(SCR_W-164, 24, 5, dc, 255);
-    gfx_text(&font_small, SCR_W-154, 16, dl, C_DIM);
-    /* chip de cuenta: avatar + nombre (o "Entrar") */
-    {
-        int cx = acx, cw = acw, hovc = ui_hover(cx, 8, cw, 32);
-        gfx_rrect(cx, 8, cw, 32, 16, hovc ? C_PANEL2 : C_PANEL, 255);
-        gfx_rframe(cx, 8, cw, 32, 16, 1, auth_ready() ? C_ACCENT : C_LINE, 255);
-        const kimg_t *ai = auth_ready() && auth_avatar()[0] ? thumb_get(auth_avatar()) : NULL;
-        if (ai) gfx_blit_scaled_round(ai->px, ai->w, ai->h, cx + 4, 12, 24, 24, 12);
-        else { gfx_circle(cx + 16, 24, 12, auth_ready() ? C_ACCENT : C_PANEL2, 255); gfx_icon(IC_USER, cx + 16, 24, 14, auth_ready() ? C_DARK : C_DIM); }
-        gfx_text_fit(&font_small, cx + 32, 16, alab, auth_ready() ? C_TEXT : C_DIM, cw - 38);
-        if (ui_click(cx, 8, cw, 32)) act = TB_ACCOUNT;
+/* ================================================================ Smart TV (prototipo)
+ * Interfaz estilo app de Kick para TV: barra flotante arriba (buscar, Inicio, Categorias,
+ * En vivo, Seguidos), destacado a pantalla completa con imagen fija que se funde a negro,
+ * filas de tarjetas anchas con borde verde al elegir y barra de ayuda abajo.
+ * Los botones hacen exactamente lo mismo que en la v1.3; solo cambia el dibujo. */
+enum { TB_NONE = 0, TB_HOME, TB_SEARCH, TB_SETTINGS, TB_BROWSE, TB_ACCOUNT, TB_LIVE, TB_FOLLOW };
+enum { NV_SEARCH = 0, NV_HOME, NV_CATS, NV_LIVE, NV_FOLLOW, NV_N };
+static int nav_focus = -1;
+static const int nav_tb[NV_N] = { TB_SEARCH, TB_HOME, TB_BROWSE, TB_LIVE, TB_FOLLOW };
+static int nav_tab(void) {
+    switch (screen) {
+    case SCR_HOME: return NV_HOME;
+    case SCR_BROWSE: return NV_CATS;
+    case SCR_LIVE: return NV_LIVE;
+    case SCR_FOLLOW: return NV_FOLLOW;
+    case SCR_SEARCH: return NV_SEARCH;
     }
-    if (ui_button(SCR_W-72, 10, 62, 28, NULL, IC_MENU, BS_NORMAL, 0)) act = TB_SETTINGS;
-    gfx_text(&font_small, 0, 0, "", 0);
+    return -1;
+}
+static void stv_logo(int x, int y) { text_bold(&font_title, x, y, "KickWii", C_ACCENT); }
+static int tb_hot = 0;   /* el puntero estaba sobre un boton de la barra superior (ultimo dibujo) */
+static int topbar(void) {
+    int act = TB_NONE, i, tot = 0, w[NV_N];
+    const char *lab[NV_N] = { NULL, T("Inicio"), T("Categor\xc3\xad" "as"), T("En vivo"), T("Seguidos") };
+    stv_logo(16, 12);
+    if (ui_click(8, 6, 110, 36)) act = TB_HOME;
+    w[0] = 38;
+    for (i = 1; i < NV_N; i++) w[i] = gfx_text_w(&font_bold, lab[i]) + (gfx_widescreen() ? 28 : 18);
+    for (i = 0; i < NV_N; i++) tot += w[i];
+    int px = (SCR_W - tot - 8) / 2, py = 10, ph = 32;
+    if (px < 116) px = 116;
+    gfx_rrect(px, py, tot + 8, ph, 16, 0x000000, 185);
+    gfx_rframe(px, py, tot + 8, ph, 16, 1, 0x2A2D33, 255);
+    int x = px + 4, tab = nav_tab();
+    for (i = 0; i < NV_N; i++) {
+        int hov = ui_hover(x, py + 2, w[i], ph - 4), foc = nav_focus == i;
+        if (foc) gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0xFFFFFF, 255);
+        else if (hov) gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0x2F3238, 255);
+        u32 c = foc ? C_DARK : (i == tab ? C_ACCENT : C_TEXT);
+        if (i == 0) gfx_icon(IC_SEARCH, x + w[i] / 2, py + ph / 2, 15, c);
+        else gfx_text_c(&font_bold, x + w[i] / 2, py + (ph - font_bold.line_h) / 2 + 1, lab[i], c);
+        if (ui_click(x, py + 2, w[i], ph - 4)) act = nav_tb[i];
+        x += w[i];
+    }
+    /* derecha: ajustes (menu) y cuenta (avatar) */
+    int ax = SCR_W - 44, ay = 10;
+    {
+        int hov = ui_hover(ax, ay, 32, 32);
+        const kimg_t *ai = auth_ready() && auth_avatar()[0] ? thumb_get(auth_avatar()) : NULL;
+        if (hov) gfx_circle(ax + 16, ay + 16, 18, C_ACCENT, 255);
+        if (ai) gfx_blit_scaled_round(ai->px, ai->w, ai->h, ax, ay, 32, 32, 16);
+        else { gfx_circle(ax + 16, ay + 16, 16, auth_ready() ? C_ACCENT : C_PANEL2, 255); gfx_icon(IC_USER, ax + 16, ay + 16, 16, auth_ready() ? C_DARK : C_DIM); }
+        u32 dc = !k_server[0] ? C_WARN : (k_server_ok ? (k_last_mock ? C_WARN : C_ACCENT) : C_LIVE);   /* Directo / LAN / DEMO */
+        gfx_circle(ax + 28, ay + 28, 5, 0x000000, 255); gfx_circle(ax + 28, ay + 28, 3, dc, 255);
+        if (ui_click(ax, ay, 32, 32)) act = TB_ACCOUNT;
+    }
+    {
+        int mx = ax - 38, hov = ui_hover(mx, ay, 32, 32);
+        gfx_circle(mx + 16, ay + 16, 15, hov ? 0x2F3238 : 0x000000, hov ? 255 : 160);
+        gfx_icon(IC_MENU, mx + 16, ay + 16, 14, hov ? C_TEXT : C_DIM);
+        if (ui_click(mx, ay, 32, 32)) act = TB_SETTINGS;
+    }
+    tb_hot = ui_hover(8, 6, 110, 36) || ui_hover(px, py, tot + 8, ph) || ui_hover(ax - 38, ay, 70, 32);
     return act;
 }
 
-static const char *sb_pick = NULL;
-static void sidebar(void) {
-    int i, y = TOP_H + 8, shown = 0;
-    gfx_rect(0, TOP_H, SB_W, SCR_H - TOP_H, C_BG2);
-    gfx_rect(SB_W - 1, TOP_H, 1, SCR_H - TOP_H, 0x000000);
-    text_bold(&font_small, 10, y, T("RECOMENDADOS"), C_FAINT);
-    y += 22;
-    for (i = 0; i < live.n && shown < 12 && y + 30 < SCR_H - 22; i++) {
-        const kstream_t *s = &live.v[i];
-        if (hidden_by_filter(s)) continue;
-        int hov = ui_hover(4, y, SB_W - 8, 30);
-        if (hov) gfx_rrect(4, y, SB_W - 8, 30, 6, C_PANEL2, 255);
-        avatar(s, s->avatar, 10, y + 3, 24, 0);
-        char v[24]; fmt_count(s->viewers, v, sizeof(v));
-        int vw = gfx_text_w(&font_small, v);
-        gfx_text_fit(&font_small, 40, y + 1, s->name, C_TEXT, SB_W - 52 - vw - 10);
-        gfx_text_fit(&font_small, 40, y + 14, s->cat, C_FAINT, SB_W - 50);
-        gfx_circle(SB_W - 14 - vw, y + 9, 3, C_LIVE, 255);
-        gfx_text(&font_small, SB_W - 8 - vw, y + 1, v, C_DIM);
-        if (ui_click(4, y, SB_W - 8, 30)) sb_pick = s->slug;
-        y += 31; shown++;
+/* numeros cortos estilo TV: 6.9K, 12K, 1.2M */
+static void fmt_k(int n, char *o, int sz) {
+    if (n >= 1000000) snprintf(o, sz, "%d.%dM", n / 1000000, (n / 100000) % 10);
+    else if (n >= 10000) snprintf(o, sz, "%dK", n / 1000);
+    else if (n >= 1000) snprintf(o, sz, "%d.%dK", n / 1000, (n / 100) % 10);
+    else snprintf(o, sz, "%d", n);
+}
+static int live_badge(int x, int y) {
+    const char *t = T("EN VIVO"); int w = gfx_text_w(&font_small, t) + 14;
+    gfx_rrect(x, y, w, 18, 4, 0x000000, 210);
+    gfx_rframe(x, y, w, 18, 4, 1, C_ACCENT, 255);
+    text_bold(&font_small, x + 7, y + 1, t, C_ACCENT);
+    return w;
+}
+static int view_badge(int x, int y, int n) {
+    char v[24]; fmt_k(n, v, sizeof(v));
+    int w = gfx_text_w(&font_small, v) + 24;
+    gfx_rrect(x, y, w, 18, 4, 0x000000, 210);
+    gfx_circle(x + 9, y + 9, 3, C_ACCENT, 255);
+    gfx_text(&font_small, x + 16, y + 1, v, C_TEXT);
+    return w;
+}
+/* imagen recortada para cubrir w x h (sin deformar), con esquinas redondeadas */
+static void blit_cover(const kimg_t *im, int x, int y, int w, int h, int r) {
+    if (!im || !im->px || w <= 0 || h <= 0) return;
+    int sw = im->w, sh = im->h, sx = 0, sy = 0;
+    if ((long long)im->w * h > (long long)im->h * w) { sw = im->h * w / h; sx = (im->w - sw) / 2; }
+    else { sh = im->w * h / w; sy = (im->h - sh) / 4; }
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    int cx0, cy0, cx1, cy1; gfx_get_clip(&cx0, &cy0, &cx1, &cy1);
+    for (int j = 0; j < h; j++) {
+        int yy = y + j; if (yy < cy0 || yy >= cy1) continue;
+        const u32 *row = im->px + (sy + j * sh / h) * im->w + sx;
+        for (int i = 0; i < w; i++) {
+            int xx = x + i; if (xx < cx0 || xx >= cx1) continue;
+            int dx = i < r ? r - i : (i >= w - r ? i - (w - r - 1) : 0);
+            int dy = j < r ? r - j : (j >= h - r ? j - (h - r - 1) : 0);
+            if (dx && dy && dx * dx + dy * dy > r * r + r) continue;
+            canvas[yy * SCR_W + xx] = row[i * sw / w];
+        }
     }
-    if (!shown) gfx_text(&font_small, 10, y, live_loaded ? T("(sin canales)") : T("Cargando..."), C_FAINT);
-    { char vb[64]; snprintf(vb, sizeof(vb), "%s%s", T("No oficial \xc2\xb7 v"), TV_VERSION); gfx_text(&font_small, 10, SCR_H - 20, vb, C_FAINT); }
+}
+/* miniatura mas grande para el destacado (la API publica 160p/360p/480p/720p en el srcset) */
+static void hd_thumb(const char *thumb, char *out, int sz) {
+    const char *q = strstr(thumb, "thumbnail.jpeg?height=");
+    if (!q) { snprintf(out, sz, "%s", thumb); return; }
+    snprintf(out, sz, "%.*sthumbnail.jpeg?height=360", (int)(q - thumb), thumb);
 }
 
-/* ---------------------------------------------------------------- inicio: grilla */
+/* ---- destacado: imagen fija a pantalla completa, fundida a negro a la izquierda y abajo.
+ * Se escala con filtro bilineal una sola vez por imagen a un bufer en MEM2; despues cada
+ * cuadro solo copia filas (el puntero no vuelve a escalar nada). */
+static u32 *hero_buf = NULL;
+static const u32 *hero_key = NULL;
+static int hero_kw = 0, hero_kh = 0, hero_kW = 0, hero_kH = 0, hero_failed = 0;
+static inline u32 mixc(u32 a, u32 b, unsigned w) {
+    if (!w || a == b) return a;
+    unsigned iw = 256 - w;
+    u32 rb = ((a & 0xff00ff) * iw + (b & 0xff00ff) * w) >> 8;
+    u32 g = ((a & 0xff00) * iw + (b & 0xff00) * w) >> 8;
+    return (rb & 0xff00ff) | (g & 0xff00);
+}
+static void hero_render(u32 *dst, const kimg_t *im, int W, int H) {
+    static short x0s[SCR_MAX_W]; static unsigned char xws[SCR_MAX_W]; static short mx[SCR_MAX_W];
+    int iw = im->w, ih = im->h, x, y;
+    /* cubrir W x H: escala = max(W/iw, H/ih); recorte centrado en X, arriba en Y */
+    long long scx = ((long long)W << 16) / iw, scy = ((long long)H << 16) / ih, sc = scx > scy ? scx : scy;
+    int dw = (int)((iw * sc) >> 16), dh = (int)((ih * sc) >> 16), ox = (dw - W) / 2;
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    int fadeL = W * 62 / 100;
+    for (x = 0; x < W; x++) {
+        long f = (long)(((long long)(x + ox) * iw * 256) / dw) - 128;
+        if (f < 0) f = 0;
+        int sx = f >> 8, w = f & 255;
+        if (sx >= iw - 1) { sx = iw - 1; w = 0; }
+        x0s[x] = sx; xws[x] = w;
+        if (x < fadeL) { int t = (fadeL - x) * 256 / fadeL; mx[x] = 256 - (226 * t * t >> 16); } else mx[x] = 256;
+    }
+    int b0 = H * 46 / 100;
+    for (y = 0; y < H; y++) {
+        long f = (long)(((long long)y * ih * 256) / dh) - 128;
+        if (f < 0) f = 0;
+        int sy = f >> 8, wy = f & 255;
+        if (sy >= ih - 1) { sy = ih - 1; wy = 0; }
+        const u32 *r0 = im->px + sy * iw, *r1 = im->px + (sy + 1 < ih ? sy + 1 : sy) * iw;
+        int my = 256;
+        if (y < 72) my = my * (256 - (150 * (72 - y) / 72)) >> 8;
+        if (y > b0) { int t = (y - b0) * 256 / (H - b0); if (t > 256) t = 256; int s = t * t * (768 - 2 * t) >> 16; my = my * (256 - s) >> 8; }
+        u32 *d = dst + y * W;
+        for (x = 0; x < W; x++) {
+            int sx = x0s[x], sx1 = sx + 1 < iw ? sx + 1 : sx;
+            u32 top = mixc(r0[sx], r0[sx1], xws[x]), bot = mixc(r1[sx], r1[sx1], xws[x]);
+            u32 p = mixc(top, bot, wy);
+            int m = mx[x] * my >> 8;
+            if (m >= 256) { d[x] = p; continue; }
+            d[x] = ((((p & 0xff00ff) * m) >> 8) & 0xff00ff) | ((((p & 0xff00) * m) >> 8) & 0xff00);
+        }
+    }
+}
+static void draw_hero(const kimg_t *im, int H) {
+    int W = SCR_W;
+    if (H > SCR_H) H = SCR_H;
+    if (!im || !im->px || im->w < 2 || im->h < 2) return;
+    if (!hero_buf && !hero_failed) { hero_buf = kickwii_mem2_alloc(SCR_MAX_W * SCR_H * 4, 32); if (!hero_buf) hero_failed = 1; }
+    if (!hero_buf) return;   /* sin MEM2: fondo negro (igual se ve la fila) */
+    if (hero_key != im->px || hero_kw != im->w || hero_kh != im->h || hero_kW != W || hero_kH != H) {
+        hero_render(hero_buf, im, W, H);
+        hero_key = im->px; hero_kw = im->w; hero_kh = im->h; hero_kW = W; hero_kH = H;
+    }
+    int cx0, cy0, cx1, cy1; gfx_get_clip(&cx0, &cy0, &cx1, &cy1);
+    for (int y = cy0; y < H && y < cy1; y++) memcpy(canvas + y * W + cx0, hero_buf + y * W + cx0, (cx1 - cx0) * 4);
+}
+static void hero_forget(void) { hero_key = NULL; }
+
+/* tarjeta ancha de directo (fila de Inicio / Seguidos / Buscar) */
+static int wide_card(const kstream_t *s, int x, int y, int w, int h, int focus, int badges) {
+    int hov = ui_hover(x, y, w, h);
+    const kimg_t *im = s->thumb[0] ? thumb_get(s->thumb) : NULL;
+    if (!im && s->live > 0 && s->channel_id) {   /* resultados de busqueda / favoritos sin miniatura: la del directo, en baja */
+        char u[128]; snprintf(u, sizeof u, "https://web.kick.com/api/v1/channels/%lu/thumbnail.jpeg?height=160", s->channel_id);
+        im = thumb_get(u);
+    }
+    if (!im && s->banner[0]) im = thumb_get(s->banner);
+    if (im) blit_cover(im, x, y, w, h, 8);
+    else {
+        gfx_rrect(x, y, w, h, 8, gfx_mix(s->color, C_BG, 160), 255);
+        int d = h * 55 / 100; avatar(s, s->avatar, x + (w - d) / 2, y + (h - d) / 2, d, 0);
+    }
+    if (badges) {
+        if (h >= 100) { char v[24]; live_badge(x + 8, y + 8); fmt_k(s->viewers, v, sizeof v); view_badge(x + w - 8 - (gfx_text_w(&font_small, v) + 24), y + 8, s->viewers); }
+        else view_badge(x + 6, y + h - 24, s->viewers);
+    }
+    if (s->mature) { gfx_rrect(x + w - 34, y + h - 24, 28, 17, 4, C_LIVE, 255); gfx_text(&font_small, x + w - 29, y + h - 23, "+18", 0xFFFFFF); }
+    if (focus || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
+    return hov;
+}
+/* tarjeta de categoria: portada recortada + nombre en mayusculas abajo */
+static void upcase(const char *in, char *out, int sz) {
+    int i; for (i = 0; in[i] && i < sz - 1; i++) out[i] = (in[i] >= 'a' && in[i] <= 'z') ? in[i] - 32 : in[i];
+    out[i] = 0;
+}
+static int cat_card(const char *name, const char *art, int x, int y, int w, int h, int focus, int active) {
+    int hov = ui_hover(x, y, w, h);
+    const kimg_t *im = art && art[0] ? thumb_get(art) : NULL;
+    if (im) blit_cover(im, x, y, w, h, 8);
+    else { gfx_rrect(x, y, w, h, 8, 0x1E2A18, 255); gfx_vgrad(x + 4, y + h / 3, w - 8, h * 2 / 3 - 4, 0x1E2A18, 0x0B1208); }
+    gfx_vgrad_a(x, y + h - h * 2 / 5, w, h * 2 / 5, 0x000000, 0, 200);
+    char up[96]; upcase(name, up, sizeof up);
+    const Font *f = gfx_text_w(&font_title, up) <= w - 12 ? &font_title : &font_bold;
+    int tw = gfx_text_w(f, up);
+    if (tw > w - 12) gfx_text_fit(f, x + 6, y + h - f->line_h - 4, up, C_TEXT, w - 12);
+    else { gfx_text(f, x + (w - tw) / 2, y + h - f->line_h - 4, up, C_TEXT); gfx_text(f, x + (w - tw) / 2 + 1, y + h - f->line_h - 4, up, C_TEXT); }
+    if (active) gfx_circle(x + w - 12, y + 12, 5, C_ACCENT, 255);
+    if (focus || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
+    return hov;
+}
+static void row_title(int x, int y, const char *green, const char *rest) {
+    text_bold(&font_bold, x, y, green, C_ACCENT);
+    if (rest && rest[0]) text_bold(&font_bold, x + gfx_text_w(&font_bold, green) + 1, y, rest, C_TEXT);
+}
+/* titulo en dos colores desde una sola traduccion "verde|resto": cada idioma elige el orden (Live| channels, ...) */
+static void row_title_pair(int x, int y, const char *pair) {
+    char g[96]; const char *bar = strchr(pair, '|');
+    if (!bar) { row_title(x, y, pair, NULL); return; }
+    int n = bar - pair; if (n > (int)sizeof(g) - 1) n = sizeof(g) - 1;
+    memcpy(g, pair, n); g[n] = 0;
+    row_title(x, y, g, bar + 1);
+}
+static void demo_notice(void) {
+    if (k_last_mock && k_server_ok) {
+        gfx_rrect(MX + 20, SCR_H - 58, MW - 40, 24, 6, C_WARN, 240);
+        gfx_text_fit(&font_small, MX + 30, SCR_H - 54, k_notice[0] ? k_notice : T("DATOS DEMO (kick.com no respondi\xc3\xb3)"), C_DARK, MW - 60);
+    }
+}
+/* desplazamiento suave hacia un objetivo */
+static int ease(int *v, int t) { int o = *v; *v += (t - *v) / 3; if (abs(t - *v) < 3) *v = t; return o != *v; }
+
+enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_SETTINGS, HA_STRIP, HA_STRIPALL };
+static int h_act = HA_NONE, h_arg = 0;
+
+/* ---------------------------------------------------------------- Inicio: destacado + filas */
+static int home_srow = 0;   /* fila a la que sigue el scroll (el puntero mueve el foco, no el scroll) */
+static int home_row = 0, hcat = 0, hsc[2 + NSTRIP], hsc_t[2 + NSTRIP], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2.. tiras por categoria */
+static int home_anim = 0;   /* 1 mientras algo se desliza: redibujar */
+/* smart tv: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
+static void row_edge(int *t, int y, int h, int content, int view) {
+    int max = content - view; if (max < 0) max = 0;
+    if (*t > max) *t = max;
+    if (max > 0 && *t < max) { gfx_rrect(SCR_W - 30, y + h / 2 - 15, 24, 30, 6, C_PANEL2, 235); gfx_icon(IC_PLAY, SCR_W - 17, y + h / 2, 12, C_ACCENT); }
+    if (*t > 0) { gfx_rrect(6, y + h / 2 - 15, 24, 30, 6, C_PANEL2, 235); gfx_icon(IC_BACK, 18, y + h / 2, 12, C_ACCENT); }
+    if (!in_ptr.valid) return;
+    if (ui_hover(SCR_W - 28, y, 28, h) && *t < max) { *t += 10; if (*t > max) *t = max; home_anim = 1; }
+    if (ui_hover(0, y, 26, h) && *t > 0) { *t -= 10; if (*t < 0) *t = 0; home_anim = 1; }
+}
+#define HROW_CW (gfx_widescreen() ? 150 : 136)
+#define HROW_CH (HROW_CW * 9 / 16)
+#define HCAT_CW (gfx_widescreen() ? 100 : 92)
+#define HCAT_CH (HCAT_CW * 4 / 3)
+#define HROW_GAP 12
+#define HROW0_Y 324
+#define HROW1_Y (HROW0_Y + HROW_CH + 56)
+#define HSTRIP_Y(k) (HROW1_Y + HCAT_CH + 56 + (k) * 140)
+/* filas validas del Inicio */
+static int home_nstrips(void) { return active_category.id ? 0 : (ncats < NSTRIP ? ncats : NSTRIP); }
+static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; return r >= 2 && r - 2 < home_nstrips(); }
+static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < 2 + NSTRIP && !home_row_ok(n)) n += dir; return n >= 0 && n < 2 + NSTRIP ? n : r; }
+/* abajo de cada fila (sin escalar) para que quede entera a la vista al enfocarla */
+static int home_row_bottom(int r) { if (r == 0) return HROW0_Y + HROW_CH + 22; if (r == 1) return HROW1_Y + HCAT_CH + 4; return HSTRIP_Y(r - 2) + HROW_CH + 22; }
+/* id de una categoria: el del directo, o el del catalogo (por nombre) */
+static unsigned long cat_id_by_name(const char *name) {
+    int ids[64], n = kc_view(ids, 64, k_show_mature, 0, name), i;
+    for (i = 0; i < n; i++) { kc_category c; if (kc_get(ids[i], &c) && !strcasecmp(c.name, name)) return c.id; }
+    return 0;
+}
+static const char *home_lang_hint(char *b, int sz) { snprintf(b, sz, T("Idioma: %s"), k_lang_name(k_lang)); return b; }
+static void draw_home(void) {
+    int W = SCR_W, i;
+    int ncards = nflt + (live_more ? 1 : 0);
+    gfx_clear(0x000000);
+    if (sel >= ncards) sel = ncards ? ncards - 1 : 0;
+    if (sel < 0) sel = 0;
+    const kstream_t *f = sel < nflt ? filtered_stream(sel) : (nflt ? filtered_stream(nflt - 1) : NULL);
+    /* el fondo grande del destacado solo se dibuja (y se pide) con el foco en la fila principal; desde
+     * Categorias para abajo queda el fondo oscuro y la imagen se libera al asentarse el scroll; al volver se recarga */
+    if (!home_row_ok(home_srow)) home_srow = 0;
+    int hero_vis = home_srow == 0;
+    if (f && hero_vis) {
+        char hd[768]; hd_thumb(f->thumb, hd, sizeof hd);
+        const kimg_t *im = thumb_get(hd);
+        if (!im) im = thumb_get(f->thumb);
+        draw_hero(im, gfx_widescreen() ? SCR_H : 360);
+    }
+    if (!home_row_ok(home_row)) home_row = 0;
+    hv_t = 0;
+    if (!home_row_ok(home_srow)) home_srow = 0;
+    if (home_srow) { hv_t = home_row_bottom(home_srow) + 6 - (SCR_H - 26); if (hv_t < 0) hv_t = 0; }
+    home_anim = ease(&hv, hv_t);
+    int oy = -hv;
+    if (f && 62 + oy > 44) { int lw = live_badge(16, 62 + oy); view_badge(16 + lw + 6, 62 + oy, f->viewers); }
+    int iy = 206 + oy;
+    if (f && iy > 44 && iy < SCR_H - 26 - 60) {
+        avatar(f, f->avatar, 16, iy, 60, 1);
+        text_bold(&font_title, 90, iy + 2, f->name, C_TEXT);
+        char line[160];
+        snprintf(line, sizeof line, "%s%s%s", f->cat, f->cat[0] && f->lang[0] ? " \xc2\xb7 " : "", f->lang);
+        gfx_text_fit(&font_body, 90, iy + 30, line, C_DIM, W * 60 / 100);
+        char up[200]; upcase(f->title[0] ? f->title : T("(sin t\xc3\xadtulo)"), up, sizeof up);
+        gfx_text_fit(&font_small, 90, iy + 50, up, C_TEXT, W * 60 / 100);
+    }
+    /* puntos del carrusel */
+    if (nflt > 1 && 296 + oy > 44 && 296 + oy < SCR_H - 26) {
+        int nd = nflt < 7 ? nflt : 7, act = sel % nd, dx = W / 2 - (nd * 12 + 14) / 2, dy = 298 + oy;
+        for (i = 0; i < nd; i++) {
+            if (i == act) { gfx_rrect(dx, dy - 3, 24, 6, 3, C_ACCENT, 255); dx += 30; }
+            else { gfx_circle(dx + 3, dy, 3, 0xFFFFFF, 170); dx += 12; }
+        }
+    }
+    /* fila 0: directos */
+    {
+        int y = HROW0_Y + oy, cw = HROW_CW, ch = HROW_CH, view = W - MX;
+        char rest[120];
+        if (active_category.id) snprintf(rest, sizeof rest, " \xc2\xb7 %s", active_category.name);
+        else if (cat_sel > 0 && cat_sel <= ncats) snprintf(rest, sizeof rest, " \xc2\xb7 %s", cats[cat_sel - 1]);
+        else rest[0] = 0;   /* sin categoria: "En vivo ahora" entero, traducido */
+        int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        gfx_clip(0, 44, W, SCR_H - 26 - 44);
+        if (rest[0]) row_title(MX, y - 24, T("En vivo"), rest); else row_title_pair(MX, y - 24, T("En vivo| ahora"));
+        gfx_noclip();
+        int fx = sel * (cw + HROW_GAP);
+        if (fx < hsc_t[0]) hsc_t[0] = fx;
+        if (fx + cw > hsc_t[0] + view - 16) hsc_t[0] = fx + cw - view + 16;
+        if (hsc_t[0] < 0) hsc_t[0] = 0;
+        home_anim |= ease(&hsc[0], hsc_t[0]);
+        gfx_clip(0, 44, W, SCR_H - 26 - 44);
+        /* fuera de la pantalla (scroll hacia abajo) no se dibuja ni se pide ninguna miniatura */
+        for (i = 0; i < ncards && y + ch + 20 > 44 && y < SCR_H - 26; i++) {
+            int x = MX + i * (cw + HROW_GAP) - hsc[0];
+            if (x + cw < 0 || x > W) continue;
+            int foc = home_row == 0 && i == sel && !in_ptr.valid && nav_focus < 0;
+            if (i < nflt) {
+                const kstream_t *s = filtered_stream(i); if (!s) continue;
+                int hov = wide_card(s, x, y, cw, ch, foc, 1);
+                gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
+                if (hov && pin && sel != i) { sel = i; home_row = 0; }
+                if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_OPEN; h_arg = i; }
+            } else {
+                int hov = ui_hover(x, y, cw, ch) && pin;
+                gfx_rrect(x, y, cw, ch, 8, hov || foc ? C_PANEL2 : C_PANEL, 255);
+                gfx_icon(IC_DOWN, x + cw / 2, y + ch / 2 - 12, 18, C_ACCENT);
+                gfx_text_c(&font_small, x + cw / 2, y + ch / 2 + 4, T("Mostrar m\xc3\xa1s"), C_TEXT);
+                if (foc || hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+                if (pin && ui_click(x, y, cw, ch)) h_act = HA_MORE;
+            }
+        }
+        gfx_noclip();
+        if (!nflt) {
+            const char *a = live_loaded ? (live_err[0] ? T("No se pudo cargar la lista") : T("No hay directos para este filtro")) : T("Cargando...");
+            gfx_text_c(&font_bold, W / 2, 180, a, C_DIM);
+            if (live_err[0]) gfx_text_c(&font_small, W / 2, 204, live_err, C_FAINT);
+            if (nhidden) gfx_text_c(&font_small, W / 2, 224, T("(hay canales ocultos por el filtro +18/apuestas)"), C_FAINT);
+        }
+    }
+    /* fila 1: categorias (las de los directos cargados) */
+    {
+        int y = HROW1_Y + oy, cw = HCAT_CW, ch = HCAT_CH, n = active_category.id ? 0 : ncats + 1, view = W - MX;
+        int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        if (n > 1 && y < SCR_H - 26 && y + ch > 44) {
+            gfx_clip(0, 44, W, SCR_H - 26 - 44);
+            row_title_pair(MX, y - 24, T("Categor\xc3\xad" "as| para vos"));
+            gfx_noclip();
+            int fx = hcat * (cw + HROW_GAP);
+            if (fx < hsc_t[1]) hsc_t[1] = fx;
+            if (fx + cw > hsc_t[1] + view - 16) hsc_t[1] = fx + cw - view + 16;
+            if (hsc_t[1] < 0) hsc_t[1] = 0;
+            home_anim |= ease(&hsc[1], hsc_t[1]);
+            gfx_clip(0, 44, W, SCR_H - 26 - 44);
+            for (i = 0; i < n; i++) {
+                int x = MX + i * (cw + HROW_GAP) - hsc[1];
+                if (x + cw < 0 || x > W) continue;
+                int foc = home_row == 1 && i == hcat && !in_ptr.valid && nav_focus < 0;
+                int hov = cat_card(i ? cats[i - 1] : T("Todas"), i ? catsart[i - 1] : "", x, y, cw, ch, foc, cat_sel == i);
+                if (hov && pin) { hcat = i; home_row = 1; }
+                if (pin && ui_click(x, y, cw, ch)) { h_act = HA_CAT; h_arg = i; }
+            }
+            gfx_noclip();
+            row_edge(&hsc_t[1], y, ch, n * (cw + HROW_GAP) + 16, view);
+        }
+    }
+    /* tiras de directos de las categorias principales (se piden al entrar en pantalla) */
+    {
+        int k, ns = home_nstrips(), cw = HROW_CW, ch = HROW_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        for (k = 0; k < ns; k++) {
+            int y = HSTRIP_Y(k) + oy, r = 2 + k;
+            if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
+            if (strcmp(hstrip_name[k], cats[k])) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; }
+            if (hstrip_state[k] == 0 && strip_want < 0 && y < SCR_H - 26 - 20 && (!hstrip_next[k] || gettime() >= hstrip_next[k])) strip_want = k;
+            const klist_t *L = &hstrip[k]; int n = hstrip_state[k] > 0 ? L->n : 0, items = n + 1;
+            gfx_clip(0, 44, W, SCR_H - 26 - 44);
+            {   /* titulo: nombre de la categoria (clic: abrirla) */
+                int tw = gfx_text_w(&font_bold, cats[k]) + 1, hv2 = pin && ui_hover(MX, y - 26, tw + 90, 22);
+                text_bold(&font_bold, MX, y - 24, cats[k], hv2 ? C_ACCENT : C_TEXT);
+                gfx_text(&font_small, MX + tw + 10, y - 22, T("Ver todo >"), hv2 ? C_ACCENT : C_DIM);
+                if (pin && ui_click(MX, y - 26, tw + 90, 22)) { h_act = HA_STRIPALL; h_arg = k; }
+            }
+            int fx = hstrip_sel[k] * (cw + HROW_GAP);
+            if (fx < hsc_t[r]) hsc_t[r] = fx;
+            if (fx + cw > hsc_t[r] + view - 16) hsc_t[r] = fx + cw - view + 16;
+            if (hsc_t[r] < 0) hsc_t[r] = 0;
+            home_anim |= ease(&hsc[r], hsc_t[r]);
+            if (hstrip_state[k] <= 0) {
+                int i;
+                for (i = 0; i < 6; i++) gfx_rrect(MX + i * (cw + HROW_GAP), y, cw, ch, 8, C_PANEL, 255);
+                gfx_text_c(&font_small, W / 2, y + ch / 2 - 6, hstrip_state[k] < 0 ? T("No se pudo cargar esta categor\xc3\xad" "a") : T("Cargando..."), C_DIM);
+            } else {
+                for (i = 0; i < items; i++) {
+                    int x = MX + i * (cw + HROW_GAP) - hsc[r];
+                    if (x + cw < 0 || x > W) continue;
+                    int foc = home_row == r && i == hstrip_sel[k] && !in_ptr.valid && nav_focus < 0;
+                    if (i < n) {
+                        const kstream_t *s = &L->v[i];
+                        int hov = wide_card(s, x, y, cw, ch, foc, 1);
+                        gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
+                        if (hov && pin) { hstrip_sel[k] = i; home_row = r; }
+                        if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_STRIP; h_arg = k * 100 + i; }
+                    } else {
+                        int hov = pin && ui_hover(x, y, cw, ch);
+                        gfx_rrect(x, y, cw, ch, 8, hov || foc ? C_PANEL2 : C_PANEL, 255);
+                        gfx_icon(IC_PLAY, x + cw / 2, y + ch / 2 - 12, 16, C_ACCENT);
+                        gfx_text_c(&font_small, x + cw / 2, y + ch / 2 + 4, T("Ver categor\xc3\xad" "a"), C_TEXT);
+                        if (foc || hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+                        if (hov) { hstrip_sel[k] = i; home_row = r; }
+                        if (pin && ui_click(x, y, cw, ch)) { h_act = HA_STRIPALL; h_arg = k; }
+                    }
+                }
+            }
+            gfx_noclip();
+            row_edge(&hsc_t[r], y, ch, items * (cw + HROW_GAP) + 16, view);
+        }
+    }
+    {   /* smart tv: con el puntero, el borde de abajo baja a la fila siguiente y el de arriba sube a la anterior
+           (la pantalla se desplaza sola, una fila cada ~0,4 s) */
+        static u64 band_t = 0;
+        int edge = in_ptr.valid ? 0 : in_ptr_edge();   /* IR perdido por arriba/abajo: seguir scrolleando hacia ese lado */
+        if ((in_ptr.valid || edge) && nav_focus < 0 && (!band_t || ticks_to_millisecs(gettime() - band_t) >= 400)) {
+            int nr = home_srow;
+            if (edge) nr = home_row_step(home_srow, edge); else
+            /* bandas de scroll: abajo desde 34 px sobre la barra de ayuda hasta el borde (SCR_H), arriba desde el borde
+             * (y = 0) hasta y = 114; sobre los botones de la barra de ayuda / superior no se scrollea (sus clics siguen igual)
+             * r7: pegado al borde de abajo en el medio (ultimos 4 px, lejos de las esquinas; el puntero fuera de la pantalla queda en y=479) se sigue
+             * scrolleando aunque haya botones de ayuda debajo: antes en y=479 solo bajaba la fila al pasar por la banda */
+            if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H && !(in_ptr.y >= SCR_H - 26 && (in_ptr.y < SCR_H - 4 || in_ptr.x < SCR_W / 6 || in_ptr.x > SCR_W - SCR_W / 6) && (ui_hint_hot || in_ptr.x >= ui_hint_x0))) nr = home_row_step(home_srow, 1);
+#ifdef KTV_DEMO
+            else if (in_ptr.y >= SCR_H - 26) { static u64 lt = 0; if (!lt || ticks_to_millisecs(gettime() - lt) > 1000) { lt = gettime(); dlog("DBG banda: sin scroll sobre la barra de ayuda (ptr %d,%d hot=%d x0=%d)", in_ptr.x, in_ptr.y, ui_hint_hot, ui_hint_x0); } }
+#endif
+            else if (in_ptr.y >= 0 && in_ptr.y < 78 + 36 && home_srow > 0 && !(in_ptr.y < 44 && tb_hot)) nr = home_row_step(home_srow, -1);
+            if (nr != home_srow) {
+#ifdef KTV_DEMO
+                dlog("DBG banda: fila %d -> %d (ptr %d,%d valid=%d borde=%d)", home_srow, nr, in_ptr.x, in_ptr.y, in_ptr.valid, edge);
+#endif
+                home_srow = home_row = nr; home_anim = 1; band_t = gettime(); }
+        }
+    }
+    if (in_ptr.valid && nflt) {   /* puntero en los bordes de la fila: desplazarla */
+        int y = HROW0_Y + oy;
+        if (ui_hover(W - 24, y, 24, HROW_CH) && hsc_t[0] < (nflt + 1) * (HROW_CW + HROW_GAP) - W + MX) { hsc_t[0] += 10; home_anim = 1; }
+        if (ui_hover(0, y, 14, HROW_CH) && hsc_t[0] > 0) { hsc_t[0] -= 10; home_anim = 1; }
+    }
+    {   /* memoria: al terminar un scroll vertical se sueltan las miniaturas de las filas que quedaron
+         * fuera de la pantalla (la fila principal y su fondo incluidos); al volver se piden de nuevo */
+        static int settled_srow = 0, settle_n = 0;
+        if (home_anim || hv != hv_t) settle_n = 0;
+        else if (home_srow != settled_srow && ++settle_n >= 6) {
+            char m0[300], m1[300];
+            thumbs_mem(m0, sizeof m0);
+            thumbs_trim(0);
+            thumbs_mem(m1, sizeof m1);
+            dlog("inicio: fila %d en pantalla, %s; miniaturas fuera de vista liberadas: antes [%.34s %s] despues [%.34s %s]",
+                 home_srow, hero_vis ? "fondo grande visible" : "fondo grande oculto (no se dibuja)", m0, strstr(m0, "mem2_free") ? strstr(m0, "mem2_free") : "", m1, strstr(m1, "mem2_free") ? strstr(m1, "mem2_free") : "");
+            settled_srow = home_srow; settle_n = 0;
+        }
+    }
+    int tb = topbar();
+    if (tb) h_act = 100 + tb;
+    demo_notice();
+    {
+        char lb[48];
+        const char *hb[] = { "A", T("Seleccionar"), "B", T("Ajustes"), "+", T("Categor\xc3\xad" "as"), "1", T("Buscar"), "2", T("Actualizar"), "-", home_lang_hint(lb, sizeof lb) };
+        int k = ui_hint_bar(hb, gfx_widescreen() ? 6 : 5);
+        if (k == 1) h_act = HA_SETTINGS; else if (k == 2) h_act = 100 + TB_BROWSE; else if (k == 3) h_act = 100 + TB_SEARCH;
+        else if (k == 4) h_act = HA_REFRESH; else if (k == 5) h_act = HA_LANG;
+    }
+    ui_draw_toast(SCR_H - 34);
+}
+
+/* ---------------------------------------------------------------- En vivo: grilla (la de la v1.3) */
 static int card_pos(int i, int *x, int *y) {
     *x = MX + (i % COLS) * (CW + CGAP_X);
     *y = GRID_Y + (i / COLS) * (CH + CGAP_Y) - scroll;
-    return *y + CH >= GRID_Y && *y < SCR_H;
+    return *y + CH >= GRID_Y && *y < SCR_H - 26;
 }
-
 static int draw_card(const kstream_t *s, int x, int y, int focus) {
     int hov = ui_hover(x, y, CW, CH);
-    int lift = hov || focus;
-    int tx = x, ty = y;
-    if (lift) { gfx_rrect(x, y, CW, TH, 8, C_ACCENT, 255); tx += 4; ty -= 4; }   /* efecto hover de Kick */
     const kimg_t *im = thumb_get(s->thumb);
-    if (im) gfx_blit_scaled_round(im->px, im->w, im->h, tx, ty, CW, TH, 8);
-    else placeholder(s, tx, ty, CW, TH, &font_big);
-    live_pill(tx + 8, ty + 8);
-    viewers_pill(tx + 8, ty + TH - 25, s->viewers, T(" espectadores"));
-    if (s->mature) { gfx_rrect(tx + CW - 36, ty + 8, 28, 17, 4, C_LIVE, 255); gfx_text(&font_small, tx + CW - 31, ty + 9, "+18", 0xFFFFFF); }
+    if (im) blit_cover(im, x, y, CW, TH, 8);
+    else { gfx_rrect(x, y, CW, TH, 8, gfx_mix(s->color, C_BG, 120), 255); gfx_text_c(&font_big, x + CW / 2, y + TH / 2 - 18, s->shortn, 0xFFFFFF); }
+    live_badge(x + 8, y + 8);
+    view_badge(x + 8, y + TH - 26, s->viewers);
+    if (s->mature) { gfx_rrect(x + CW - 36, y + 8, 28, 17, 4, C_LIVE, 255); gfx_text(&font_small, x + CW - 31, y + 9, "+18", 0xFFFFFF); }
+    if (hov || focus) gfx_rframe(x - 3, y - 3, CW + 6, TH + 6, 10, 3, C_ACCENT, 255);
     int my = y + TH + 8;
     avatar(s, s->avatar, x, my, 28, 0);
-    gfx_text_fit(&font_bold, x + 36, my - 2, s->title[0] ? s->title : T("(sin t\xc3\xadtulo)"), C_TEXT, CW - 38);
-    gfx_text_fit(&font_small, x + 36, my + 16, s->name, C_DIM, CW - 38);
-    if (s->cat[0]) chip(x + 36, my + 32, s->cat, 0, CW - 40);
+    gfx_text_fit(&font_bold, x + 36, my - 2, s->title[0] ? s->title : T("(sin t\xc3\xadtulo)"), hov || focus ? C_TEXT : 0xE6E6E6, CW - 38);
+    char line[120]; snprintf(line, sizeof line, "%s%s%s", s->name, s->cat[0] ? " \xc2\xb7 " : "", s->cat);
+    gfx_text_fit(&font_small, x + 36, my + 17, line, C_DIM, CW - 38);
     return ui_click(x, y, CW, CH);
 }
-
 static int draw_more(int x, int y, int focus) {
     int hov = ui_hover(x, y, CW, TH);
     gfx_rrect(x, y, CW, TH, 8, hov || focus ? C_PANEL2 : C_PANEL, 255);
-    gfx_rframe(x, y, CW, TH, 8, focus ? 2 : 1, focus ? C_ACCENT : C_LINE, 255);
+    if (hov || focus) gfx_rframe(x - 3, y - 3, CW + 6, TH + 6, 10, 3, C_ACCENT, 255);
     gfx_icon(IC_DOWN, x + CW / 2, y + TH / 2 - 14, 22, C_ACCENT);
     gfx_text_c(&font_bold, x + CW / 2, y + TH / 2 + 4, T("Mostrar m\xc3\xa1s"), C_TEXT);
     return ui_click(x, y, CW, TH);
 }
-
-enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT };
-static int h_act = HA_NONE, h_arg = 0;
-
 static void ensure_visible(void) {
     int row = sel / COLS;
     int top = row * (CH + CGAP_Y), bot = top + CH;
     if (top < scroll_t) scroll_t = top;
     if (bot > scroll_t + GRID_H - 8) scroll_t = bot - GRID_H + 8;
 }
-
-static void draw_home(void) {
+static void draw_live(void) {
     int i;
     gfx_clear(C_BG);
-    /* encabezado de la seccion */
+    char ttl[160];
+    if (active_category.id) snprintf(ttl, sizeof ttl, "%s", active_category.name);
+    else snprintf(ttl, sizeof ttl, "%s", T("Canales en vivo"));
     gfx_circle(MX + 5, HDR_Y + 10, 5, C_ACCENT, 255);
-    text_bold(&font_bold, MX + 16, HDR_Y + 1, T("Canales en vivo"), C_TEXT);
-    int lx = MX + 16 + gfx_text_w(&font_bold, T("Canales en vivo")) + 14;
+    text_bold(&font_title, MX + 16, HDR_Y - 3, ttl, C_TEXT);
+    int lx = MX + 16 + gfx_text_w(&font_title, ttl) + 14;
     char lab[40]; snprintf(lab, sizeof(lab), T("Idioma: %s"), k_lang_name(k_lang));
     int lw = chip(lx, HDR_Y, lab, 1, 0);
     if (ui_click(lx, HDR_Y, lw, 20)) h_act = HA_LANG;
-    if (ui_button(MX + MW - 92, HDR_Y - 2, 92, 24, T("Actualizar"), 0, BS_NORMAL, 0)) h_act = HA_REFRESH;
-    /* chips de categoria */
+    if (ui_button(MX + MW - 100, HDR_Y - 2, 100, 26, T("Actualizar"), 0, BS_NORMAL, 0)) h_act = HA_REFRESH;
     int cx = MX;
-    if(active_category.id) {
-        char label[160];snprintf(label,sizeof(label),T("%s - %d directos cargados"),active_category.name,live.n);
-        gfx_text_fit(&font_small,MX,CHIP_Y,label,C_DIM,MW);
+    if (active_category.id) {
+        char label[160]; snprintf(label, sizeof(label), T("%s - %d directos cargados"), active_category.name, live.n);
+        gfx_text_fit(&font_small, MX, CHIP_Y, label, C_DIM, MW);
     }
     for (i = 0; !active_category.id && i <= ncats; i++) {
         const char *t = i ? cats[i - 1] : T("Todas");
@@ -700,7 +1131,6 @@ static void draw_home(void) {
         if (ui_click(cx, CHIP_Y, w, 20)) { h_act = HA_CAT; h_arg = i; }
         cx += w + 6;
     }
-    /* grilla */
     int ncards = nflt + (live_more ? 1 : 0);
     int rows = (ncards + COLS - 1) / COLS;
     int content = rows * (CH + CGAP_Y);
@@ -709,13 +1139,13 @@ static void draw_home(void) {
     if (scroll_t < 0) scroll_t = 0;
     scroll += (scroll_t - scroll) / 3;
     if (abs(scroll_t - scroll) < 3) scroll = scroll_t;
-    gfx_clip(SB_W, GRID_Y - 6, SCR_W - SB_W, GRID_H + 6);
+    gfx_clip(0, GRID_Y - 6, SCR_W, GRID_H + 6);
     for (i = 0; i < ncards; i++) {
         int x, y;
         if (!card_pos(i, &x, &y)) continue;
         u32 save = UI.down;
-        if (in_ptr.y < GRID_Y - 6) UI.down &= ~WPAD_BUTTON_A;   /* el clic cae en los chips, no en la tarjeta tapada */
-        int foc = i == sel && !in_ptr.valid;
+        if (in_ptr.y < GRID_Y - 6) UI.down &= ~WPAD_BUTTON_A;
+        int foc = i == sel && !in_ptr.valid && nav_focus < 0;
         if (i < nflt) { const kstream_t *card = filtered_stream(i); if (card && draw_card(card, x, y, foc)) { h_act = HA_OPEN; h_arg = i; } }
         else if (draw_more(x, y, foc)) h_act = HA_MORE;
         UI.down = save;
@@ -733,122 +1163,293 @@ static void draw_home(void) {
         if (nhidden) gfx_text_c(&font_small, MX + MW / 2, GRID_Y + 210, T("(hay canales ocultos por el filtro +18/apuestas)"), C_FAINT);
     }
     if (maxs > 0) {
-        int th = GRID_H * GRID_H / (content + 1), ty = GRID_Y + (GRID_H - th) * scroll / maxs;
-        (void)th; (void)ty;   /* sin barra de desplazamiento (en TVs 16:9 se veia como una linea verde al costado de la grilla) */
-        if (ui_hover(MX, SCR_H - 22, MW, 22) && scroll_t < maxs) scroll_t += 6;
+        if (ui_hover(MX, SCR_H - 48, MW, 22) && scroll_t < maxs) scroll_t += 6;
         if (ui_hover(MX, GRID_Y - 4, MW, 14) && scroll_t > 0) scroll_t -= 6;
     }
-    sidebar();
     int tb = topbar();
     if (tb) h_act = 100 + tb;
-    if (k_last_mock && k_server_ok) {
-        gfx_rrect(MX + 20, SCR_H - 30, MW - 40, 24, 6, C_WARN, 240);
-        gfx_text_fit(&font_small, MX + 30, SCR_H - 26, k_notice[0] ? k_notice : T("DATOS DEMO (kick.com no respondi\xc3\xb3)"), C_DARK, MW - 60);
+    demo_notice();
+    {
+        char lb[48];
+        const char *hb[] = { "A", T("Abrir canal"), "B", T("Ajustes"), "+", T("Categor\xc3\xad" "as"), "1", T("Buscar"), "2", T("Actualizar"), "-", home_lang_hint(lb, sizeof lb) };
+        int k = ui_hint_bar(hb, gfx_widescreen() ? 6 : 5);
+        if (k == 1) h_act = HA_SETTINGS; else if (k == 2) h_act = 100 + TB_BROWSE; else if (k == 3) h_act = 100 + TB_SEARCH;
+        else if (k == 4) h_act = HA_REFRESH; else if (k == 5) h_act = HA_LANG;
+    }
+    ui_draw_toast(SCR_H - 34);
+}
+
+/* ---------------------------------------------------------------- Seguidos (favoritos SD) */
+#define FOL_MAX 24
+static kstream_t *fol = NULL;        /* MEM2 (24 x kstream_t no entra comodo en MEM1) */
+static int nfol = 0, fol_loaded = 0, frow = 0, fsel[3] = { 0, 0, 0 }, fsc[3] = { 0, 0, 0 }, fsc_t[3] = { 0, 0, 0 };
+static char fol_sig[FOL_MAX * 48 + 4];
+static int fol_act = 0, fol_arg = 0;
+static int fol_live_idx[FOL_MAX], fol_off_idx[FOL_MAX], nfl = 0, nfo = 0;
+static char fcats[8][48], fcatsart[8][768]; static int nfcat = 0;
+static void follow_index(void) {
+    int i, j;
+    nfl = nfo = 0;
+    for (i = 0; i < nfol; i++) { if (fol[i].live > 0) fol_live_idx[nfl++] = i; else fol_off_idx[nfo++] = i; }
+    nfcat = 0;
+    for (i = 0; i < nfl && nfcat < 8; i++) {
+        const kstream_t *s = &fol[fol_live_idx[i]];
+        if (!s->cat[0]) continue;
+        for (j = 0; j < nfcat; j++) if (!strcmp(fcats[j], s->cat)) break;
+        if (j == nfcat) { snprintf(fcats[nfcat], 48, "%s", s->cat); snprintf(fcatsart[nfcat], 768, "%s", s->catart); nfcat++; }
+    }
+    for (i = 0; i < ncats && nfcat < 8; i++) {   /* completar con las categorias del inicio */
+        for (j = 0; j < nfcat; j++) if (!strcmp(fcats[j], cats[i])) break;
+        if (j == nfcat) { snprintf(fcats[nfcat], 48, "%s", cats[i]); snprintf(fcatsart[nfcat], 768, "%s", catsart[i]); nfcat++; }
+    }
+}
+static void load_follows(void) {
+    char favs[FOL_MAX][48], err[220], msg[120];
+    int n = social_favorites(favs, FOL_MAX), i, j;
+    if (!fol) fol = kickwii_mem2_alloc(FOL_MAX * sizeof(kstream_t), 32);
+    if (!fol) { fol_loaded = 1; nfol = 0; follow_index(); return; }
+    fol_sig[0] = 0;
+    for (i = 0; i < n; i++) { strncat(fol_sig, favs[i], sizeof(fol_sig) - strlen(fol_sig) - 2); strcat(fol_sig, ","); }
+    nfol = 0;
+    for (i = 0; i < n; i++) {
+        kstream_t *s = &fol[nfol];
+        memset(s, 0, sizeof *s);
+        for (j = 0; j < live.n; j++) if (!strcasecmp(live.v[j].slug, favs[i])) break;
+        if (j < live.n) { *s = live.v[j]; nfol++; continue; }
+        snprintf(s->slug, sizeof s->slug, "%s", favs[i]);
+        snprintf(msg, sizeof msg, T("Cargando seguidos (%d/%d)..."), i + 1, n);
+        sui_busy("KickWii", msg);
+        int r; err[0] = 0; BUSY(r = kw_channel(favs[i], s, err, sizeof(err)));
+        if (r < 0) { s->live = 0; if (!s->name[0]) snprintf(s->name, sizeof s->name, "%s", favs[i]); kstream_style(s); }
+        if (!s->name[0]) snprintf(s->name, sizeof s->name, "%s", s->slug);
+        if (hidden_by_filter(s)) continue;
+        nfol++;
+    }
+    sui_busy_end();
+    fol_loaded = 1;
+    follow_index();
+    frow = nfl ? 0 : (nfcat ? 1 : 2);
+    fsel[0] = fsel[1] = fsel[2] = 0;
+    LOG("follows: n=%d live=%d off=%d", nfol, nfl, nfo);
+}
+static int follow_changed(void) {
+    char favs[FOL_MAX][48], sig[sizeof fol_sig]; int n = social_favorites(favs, FOL_MAX), i;
+    sig[0] = 0;
+    for (i = 0; i < n; i++) { strncat(sig, favs[i], sizeof(sig) - strlen(sig) - 2); strcat(sig, ","); }
+    return strcmp(sig, fol_sig) != 0;
+}
+static int frow_n(int r) { return r == 0 ? nfl : (r == 1 ? nfcat : nfo); }
+static void draw_follow(void) {
+    int W = SCR_W, i, wide = gfx_widescreen();
+    gfx_clear(C_BG);
+    int view = W - MX;
+    /* fila 0: canales en vivo */
+    int lw = wide ? 262 : 196, lh = lw * 9 / 16, y0 = 80;
+    row_title_pair(MX, y0 - 24, T("Canales| en vivo"));
+    if (!nfl) gfx_text(&font_small, MX, y0 + 8, fol_loaded ? (nfol ? T("Ninguno de tus favoritos est\xc3\xa1 en vivo ahora.") : T("Todav\xc3\xad" "a no hay favoritos. Abr\xc3\xad un canal > Seguir > Guardar favorito SD.")) : T("Cargando..."), C_DIM);
+    {
+        int fx = fsel[0] * (lw + 14);
+        if (!in_ptr.valid) {   /* cruceta: la tarjeta enfocada siempre a la vista (con puntero manda row_edge) */
+            if (fx < fsc_t[0]) fsc_t[0] = fx;
+            if (fx + lw > fsc_t[0] + view - 16) fsc_t[0] = fx + lw - view + 16;
+        }
+        home_anim = ease(&fsc[0], fsc_t[0]);
+        gfx_clip(0, 50, W, SCR_H - 76);
+        for (i = 0; i < nfl; i++) {
+            const kstream_t *s = &fol[fol_live_idx[i]];
+            int x = MX + i * (lw + 14) - fsc[0];
+            if (x + lw < 0 || x > W) continue;
+            int foc = frow == 0 && fsel[0] == i && !in_ptr.valid && nav_focus < 0;
+            int hov = wide_card(s, x, y0, lw, lh, foc, 1);
+            gfx_vgrad_a(x, y0 + lh - 52, lw, 52, 0x000000, 0, 210);
+            avatar(s, s->avatar, x + 8, y0 + lh - 44, 36, 1);
+            text_bold(&font_bold, x + 52, y0 + lh - 44, s->name, C_TEXT);
+            gfx_text_fit(&font_small, x + 52, y0 + lh - 24, s->title, C_DIM, lw - 60);
+            if (foc || hov) gfx_rframe(x - 3, y0 - 3, lw + 6, lh + 6, 10, 3, C_ACCENT, 255);
+            if (hov && in_ptr.valid) { frow = 0; fsel[0] = i; }
+            if (ui_click(x, y0, lw, lh)) { fol_act = 1; fol_arg = i; }
+        }
+        gfx_noclip();
+        row_edge(&fsc_t[0], y0, lh, nfl * (lw + 14) + 16, view);
+    }
+    /* fila 1: categorias */
+    int cy = y0 + lh + 32, cw = wide ? 120 : 104, chh = wide ? 86 : 76;
+    row_title(MX, cy - 24, T("Categor\xc3\xad" "as"), "");
+    {
+        int fx = fsel[1] * (cw + 12);
+        if (!in_ptr.valid) {
+            if (fx < fsc_t[1]) fsc_t[1] = fx;
+            if (fx + cw > fsc_t[1] + view - 16) fsc_t[1] = fx + cw - view + 16;
+        }
+        home_anim |= ease(&fsc[1], fsc_t[1]);
+        gfx_clip(0, cy - 4, W, chh + 8);
+        for (i = 0; i < nfcat; i++) {
+            int x = MX + i * (cw + 12) - fsc[1];
+            if (x + cw < 0 || x > W) continue;
+            int foc = frow == 1 && fsel[1] == i && !in_ptr.valid && nav_focus < 0;
+            int hov = cat_card(fcats[i], fcatsart[i], x, cy, cw, chh, foc, 0);
+            if (hov && in_ptr.valid) { frow = 1; fsel[1] = i; }
+            if (ui_click(x, cy, cw, chh)) { fol_act = 2; fol_arg = i; }
+        }
+        gfx_noclip();
+        row_edge(&fsc_t[1], cy, chh, nfcat * (cw + 12) + 16, view);
+    }
+    /* fila 2: desconectados (avatares redondos) */
+    int oy = cy + chh + 30, d = wide ? 54 : 50, step = d + (wide ? 34 : 24);
+    int ow = W - MX - (wide ? 290 : 16);
+    row_title(MX, oy - 22, T("Canales desconectados"), "");
+    {
+        int fx = fsel[2] * step;
+        if (!in_ptr.valid) {
+            if (fx < fsc_t[2]) fsc_t[2] = fx;
+            if (fx + step > fsc_t[2] + ow) fsc_t[2] = fx + step - ow;
+        }
+        home_anim |= ease(&fsc[2], fsc_t[2]);
+        gfx_clip(0, oy - 4, MX + ow, d + 30);
+        for (i = 0; i < nfo; i++) {
+            const kstream_t *s = &fol[fol_off_idx[i]];
+            int cxl = MX + i * step - fsc[2], x = cxl + (step - d) / 2;
+            if (cxl + step < 0 || cxl > MX + ow) continue;
+            int foc = frow == 2 && fsel[2] == i && !in_ptr.valid && nav_focus < 0, hov = ui_hover(x, oy, d, d + 18);
+            if (foc || hov) gfx_circle(x + d / 2, oy + d / 2, d / 2 + 4, C_ACCENT, 255);
+            avatar(s, s->avatar, x, oy, d, 0);
+            int nw = gfx_text_w(&font_small, s->name); if (nw > step - 4) nw = step - 4;
+            gfx_text_fit(&font_small, cxl + (step - nw) / 2, oy + d + 3, s->name, foc || hov ? C_TEXT : C_DIM, step - 4);
+            if (hov && in_ptr.valid) { frow = 2; fsel[2] = i; }
+            if (ui_click(x, oy, d, d + 18)) { fol_act = 3; fol_arg = i; }
+        }
+        gfx_noclip();
+        if (!nfo && fol_loaded) gfx_text(&font_small, MX, oy + 16, T("(ninguno)"), C_FAINT);
+    }
+    if (wide) {   /* recuadro de ayuda como en el concepto */
+        int bx = W - 282, by = oy + 4, bw = 266, bh = 38;
+        gfx_rrect(bx, by, bw, bh, 8, C_PANEL, 255);
+        gfx_text_fit(&font_small, bx + 10, by + 3, T("Favoritos SD: marcadores locales,"), C_DIM, bw - 20);
+        gfx_text_fit(&font_small, bx + 10, by + 19, T("no son follows de tu cuenta Kick."), C_FAINT, bw - 20);
+    }
+    int tb = topbar();
+    if (tb) fol_act = 100 + tb;
+    {
+        const char *hb[] = { "A", T("Seleccionar"), "B", T("Volver"), "2", T("Actualizar"), "+", T("Categor\xc3\xad" "as"), "1", T("Buscar") };
+        int k = ui_hint_bar(hb, 5);
+        if (k == 1) fol_act = 5; else if (k == 2) fol_act = 4; else if (k == 3) fol_act = 100 + TB_BROWSE; else if (k == 4) fol_act = 100 + TB_SEARCH;
     }
     ui_draw_toast(SCR_H - 34);
 }
 
 /* ---------------------------------------------------------------- busqueda */
-static int s_act = 0, s_arg = 0;
+static int s_act = 0, s_arg = 0, s_typing = 0;
 static int valid_slug(const char *s) {
     int i;
     if (!s[0] || strlen(s) > 40) return 0;
     for (i = 0; s[i]; i++) if (!isalnum((unsigned char)s[i]) && s[i] != '_' && s[i] != '-') return 0;
     return 1;
 }
+/* fila de abajo: directos de los resultados o, sin busqueda, los destacados del inicio */
+static const kstream_t *srow[12]; static int nsrow = 0, srow_feat = 0;
+static void search_rows(void) {
+    int i; nsrow = 0; srow_feat = 0;
+    for (i = 0; i < results.n && nsrow < 12; i++) if (results.v[i].live > 0 && !hidden_by_filter(&results.v[i])) srow[nsrow++] = &results.v[i];
+    if (!nsrow) { srow_feat = 1; for (i = 0; i < nflt && nsrow < 12; i++) { const kstream_t *s = filtered_stream(i); if (s) srow[nsrow++] = s; } }
+}
+static int search_extra(void) { return valid_slug(search_q) ? 1 : 0; }
 static void draw_search(void) {
-    int i, y0 = TOP_H + 50, rh = 50;
+    int W = SCR_W, i, wide = gfx_widescreen();
     gfx_clear(C_BG);
-    char t[96]; snprintf(t, sizeof(t), T("Resultados para \"%s\""), search_q);
-    text_bold(&font_bold, MX, TOP_H + 12, t, C_TEXT);
-    int extra = valid_slug(search_q) ? 1 : 0;
-    int n = results.n + extra, vis = (SCR_H - y0 - 30) / rh;
-    if (rsel >= n) rsel = n ? n - 1 : 0;
-    if (rsel < rscroll) rscroll = rsel;
-    if (rsel >= rscroll + vis) rscroll = rsel - vis + 1;
+    search_rows();
+    int lpw = wide ? 300 : 250, rx = 16 + lpw + 26, rw = W - rx - 12;
+    if (!s_typing && sui_kb_side_preview(search_q)) s_act = 2;
+    int extra = search_extra(), n = results.n + extra;
+    if (rsel >= n + nsrow) rsel = n + nsrow - 1;
+    if (rsel < 0) rsel = 0;
+    /* canales: avatares redondos */
+    int y = 84, d = 64, step = wide ? 98 : 86, vis = rw / step;
+    if (vis < 1) vis = 1;
+    char tl[96];
+    if (search_q[0]) snprintf(tl, sizeof tl, T(" para \"%s\""), search_q); else tl[0] = 0;
+    row_title(rx, 56, T("Canales"), tl);
+    if (rsel < n) { if (rsel < rscroll) rscroll = rsel; if (rsel >= rscroll + vis) rscroll = rsel - vis + 1; }
+    if (rscroll > (n > vis ? n - vis : 0)) rscroll = n > vis ? n - vis : 0;
+    if (rscroll < 0) rscroll = 0;
     for (i = 0; i < vis && rscroll + i < n; i++) {
-        int k = rscroll + i, y = y0 + i * rh;
-        int foc = k == rsel && !in_ptr.valid, hov = ui_hover(MX, y, MW, rh - 6);
-        gfx_rrect(MX, y, MW, rh - 6, 8, hov || foc ? C_PANEL2 : C_PANEL, 255);
-        if (foc) gfx_rframe(MX, y, MW, rh - 6, 8, 2, C_ACCENT, 255);
+        int k = rscroll + i, x = rx + i * step + (step - d) / 2;
+        int foc = k == rsel && !in_ptr.valid && nav_focus < 0 && !s_typing, hov = ui_hover(x - 8, y - 4, d + 16, d + 52);
         if (extra && k == 0) {
-            gfx_rrect(MX + 10, y + 6, 32, 32, 8, C_ACCENT, 255);
-            gfx_icon(IC_PLAY, MX + 26, y + 22, 14, C_DARK);
-            char g[96]; snprintf(g, sizeof(g), T("Ir directo a kick.com/%s"), search_q);
-            text_bold(&font_bold, MX + 54, y + 12, g, C_TEXT);
+            if (foc || hov) gfx_circle(x + d / 2, y + d / 2, d / 2 + 4, C_ACCENT, 255);
+            gfx_circle(x + d / 2, y + d / 2, d / 2, C_PANEL2, 255);
+            gfx_icon(IC_PLAY, x + d / 2 + 2, y + d / 2, 22, C_ACCENT);
+            gfx_text_fit(&font_small, rx + i * step + 2, y + d + 10, T("Ir directo a"), C_TEXT, step - 4);
+            char g[64]; snprintf(g, sizeof g, "kick.com/%s", search_q);
+            gfx_text_fit(&font_small, rx + i * step + 2, y + d + 26, g, C_DIM, step - 4);
         } else {
             const kstream_t *s = &results.v[k - extra];
-            avatar(s, s->avatar, MX + 8, y + 4, 36, s->live > 0);
-            gfx_text_fit(&font_bold, MX + 54, y + 4, s->name, C_TEXT, MW - 170);
-            if (s->verified) { int w = gfx_text_w(&font_bold, s->name); if (w < MW - 170) { gfx_circle(MX + 62 + w, y + 13, 7, C_ACCENT, 255); gfx_icon(IC_OK, MX + 62 + w, y + 13, 9, C_DARK); } }
-            char f[48], v[24]; fmt_count(s->followers, v, sizeof(v)); snprintf(f, sizeof(f), T("%s seguidores"), v);
-            gfx_text(&font_small, MX + 54, y + 23, f, C_FAINT);
-            if (s->live > 0) live_pill(MX + MW - 80, y + 13);
-            else chip(MX + MW - 80, y + 12, T("Offline"), 0, 0);
+            if (foc || hov) gfx_circle(x + d / 2, y + d / 2, d / 2 + 5, C_ACCENT, 255);
+            else if (s->live > 0) gfx_ring(x + d / 2, y + d / 2, d / 2 + 3, 2, C_ACCENT, 255);
+            avatar(s, s->avatar, x, y, d, 0);
+            if (s->live > 0) { const char *lt = T("EN VIVO"); int lw = gfx_text_w(&font_small, lt) + 10; gfx_rrect(x + d / 2 - lw / 2, y + d - 9, lw, 16, 3, C_ACCENT, 255); text_bold(&font_small, x + d / 2 - lw / 2 + 5, y + d - 9, lt, C_DARK); }
+            int nw = gfx_text_w(&font_small, s->name); if (nw > step - 4) nw = step - 4;
+            gfx_text_fit(&font_small, rx + i * step + (step - nw) / 2, y + d + 10, s->name, C_TEXT, step - 4);
+            char f[48], v[24]; fmt_k(s->followers, v, sizeof(v)); snprintf(f, sizeof(f), T("%s seguidores"), v);
+            int fw = gfx_text_w(&font_small, f); if (fw > step - 4) fw = step - 4;
+            gfx_text_fit(&font_small, rx + i * step + (step - fw) / 2, y + d + 26, f, C_FAINT, step - 4);
         }
-        if (ui_click(MX, y, MW, rh - 6)) { s_act = 1; s_arg = k; }
+        if (ui_click(x - 8, y - 4, d + 16, d + 52)) { s_act = 1; s_arg = k; }
         if (hov) rsel = k;
     }
-    if (!n) gfx_text_c(&font_bold, MX + MW / 2, y0 + 80, search_err[0] ? search_err : T("Sin resultados"), C_DIM);
-    gfx_text(&font_small, MX, SCR_H - 22, T("A: abrir canal   B: volver   1: nueva b\xc3\xbasqueda"), C_FAINT);
-    sidebar();
-    int tb = topbar();
-    if (tb) s_act = 100 + tb;
-    ui_draw_toast(SCR_H - 30);
-}
-
-/* Kick's existing channel response has no VOD list. This strip is explicitly LIVE recommendations. */
-static void draw_recs(const char *slug,int x,int y,int w,int h,int clickable) {
-    int k,tw=(w-3*12)/4;
-    for(k=0;k<4;k++) {
-        const kstream_t *r=recommendation(slug,k);if(!r)break;
-        int xx=x+k*(tw+12);const kimg_t *im=thumb_get(r->thumb);
-        if(im)gfx_blit_scaled_round(im->px,im->w,im->h,xx,y,tw,h,4);
-        else gfx_rect(xx,y,tw,h,C_PANEL);
-        gfx_text_fit(&font_small,xx,y+h+2,r->name,C_TEXT,tw);
-        if(clickable&&ui_click(xx,y,tw,h+18))rec_pick=(int)(r-live.v);
-    }
-}
-/* fila de VODs del canal (reemplaza "Otros directos"); pagina de a 4. */
-static void draw_vod_row(int x, int y, int w, int h, int clickable) {
-    int per = 4, k, tw = (w - 3 * 12) / 4;
-    char d[24], dt[24], line[200];
-    if (!vods_loaded) {
-        gfx_text_fit(&font_small, x, y + h / 2 - 6, T("Cargando VODs..."), C_DIM, w);
-        return;
-    }
-    if (!vods.n) {
-        gfx_text_fit(&font_small, x, y + h / 2 - 6, vods_err[0] ? vods_err : T("Este canal no tiene VODs."), C_DIM, w);
-        return;
-    }
-    int np = (vods.n + per - 1) / per;
-    if (vod_row_pg >= np) vod_row_pg = np - 1;
-    if (vod_row_pg < 0) vod_row_pg = 0;
-    int i0 = vod_row_pg * per;
-    for (k = 0; k < per && i0 + k < vods.n; k++) {
-        const kvod_t *v = &vods.v[i0 + k];
-        int xx = x + k * (tw + 12);
-        const kimg_t *im = v->thumb[0] ? thumb_get(v->thumb) : NULL;
-        if (im) gfx_blit_scaled_round(im->px, im->w, im->h, xx, y, tw, h, 4);
-        else gfx_rect(xx, y, tw, h, C_PANEL);
-        if (!v->playable) gfx_rect_a(xx, y, tw, h, 0x000000, 140);
-        fmt_dur(v->duration, d, sizeof(d));
-        int dw = gfx_text_w(&font_small, d) + 6;
-        if (v->duration > 0) { gfx_rrect(xx + 2, y + 2, dw, 14, 3, 0x000000, 180); gfx_text(&font_small, xx + 5, y + 2, d, 0xFFFFFF); }
-        fmt_date(v->created, dt, sizeof(dt));
-        snprintf(line, sizeof(line), "%s%s%s", v->title[0] ? v->title : T("(sin t\xc3\xadtulo)"), dt[0] ? "  \xc2\xb7  " : "", dt);
-        gfx_text_fit(&font_small, xx, y + h + 2, line, v->playable ? C_TEXT : C_FAINT, tw);
-        if (clickable && ui_click(xx, y, tw, h + 16)) { vod_act = 1; vod_arg = i0 + k; }
-    }
-    if (np > 1) {
-        char pgs[32]; snprintf(pgs, sizeof(pgs), T("P\xc3\xa1gina %d/%d"), vod_row_pg + 1, np);
-        gfx_text(&font_small, x + w - gfx_text_w(&font_small, pgs), y - 16, pgs, C_FAINT);
-        if (clickable) {
-            if (vod_row_pg > 0 && ui_button(x + w - 70, y - 20, 28, 18, NULL, IC_PREV, BS_NORMAL, 0)) vod_row_pg--;
-            if (vod_row_pg + 1 < np && ui_button(x + w - 36, y - 20, 28, 18, NULL, IC_NEXT, BS_NORMAL, 0)) vod_row_pg++;
+    if (!n) gfx_text_fit(&font_body, rx, y + 20, search_err[0] ? search_err : (search_q[0] ? T("Sin resultados") : T("Escrib\xc3\xad el nombre de un canal o su slug (kick.com/slug).")), C_DIM, rw);
+    /* directos */
+    int ly = y + d + 76, cw = (rw - 2 * 12) / 3, chh = cw * 9 / 16;
+    row_title_pair(rx, ly - 24, srow_feat ? T("Directos| destacados") : T("Transmisiones| en vivo"));
+    {
+        int first = rsel >= n ? (rsel - n) - 2 : 0; if (first < 0) first = 0;
+        for (i = 0; i < 3 && first + i < nsrow; i++) {
+            int k = first + i, x = rx + i * (cw + 12);
+            int foc = rsel == n + k && !in_ptr.valid && nav_focus < 0 && !s_typing;   /* con el teclado activo el foco es del teclado */
+            int hov = wide_card(srow[k], x, ly, cw, chh, foc, 0);
+            live_badge(x + 6, ly + 6);
+            gfx_text_fit(&font_small, x, ly + chh + 4, srow[k]->name, foc || hov ? C_TEXT : C_DIM, cw);
+            gfx_text_fit(&font_small, x, ly + chh + 20, srow[k]->title, C_FAINT, cw);
+            if (ui_click(x, ly, cw, chh + 34)) { s_act = 3; s_arg = k; }
+            if (hov) rsel = n + k;
         }
     }
+    int tb = topbar();
+    if (tb) s_act = 100 + tb;
+    if (!s_typing) {
+        const char *hb[] = { "A", T("Abrir canal"), "B", T("Volver"), "1", T("Nueva b\xc3\xbasqueda"), "+", T("Categor\xc3\xad" "as") };
+        int k = ui_hint_bar(hb, 4);
+        if (k == 1) s_act = 4; else if (k == 2) s_act = 2; else if (k == 3) s_act = 100 + TB_BROWSE;
+    }
+    ui_draw_toast(SCR_H - 34);
 }
+
+
+static void do_search(void) {
+    char q[48];
+    int back = screen;
+    snprintf(q, sizeof(q), "%s", search_q);
+    screen = SCR_SEARCH; s_typing = 1; sui_kb_side = 1; nav_focus = -1;
+    ui_set_backdrop(draw_search);
+    int ok = sui_text_input(T("Buscar en Kick"), T("Escrib\xc3\xad el nombre de un canal o su slug (kick.com/slug). +: buscar"), q, sizeof(q) - 1);
+    s_typing = 0; sui_kb_side = 0;
+    {   /* smart tv: se salio del teclado hacia el contenido (sin buscar) */
+        int ex = sui_kb_side_exit; sui_kb_side_exit = 0;
+        if (ex) { screen = SCR_SEARCH; if (ex == 2) rsel = 0; else in_inject_btn(WPAD_BUTTON_A); return; }
+    }
+    char *p = q; while (*p == ' ') p++;
+    int n = strlen(p); while (n && p[n - 1] == ' ') p[--n] = 0;
+    if (!ok || !*p) { if (!search_q[0] && back != SCR_SEARCH) screen = back; return; }
+    snprintf(search_q, sizeof(search_q), "%s", p);
+    klist_clear(&results); rsel = 0; rscroll = 0;
+    char err[220] = "";
+    sui_busy(T("Buscar"), T("Buscando canales..."));
+    int r; BUSY(r = kw_search(search_q, &results, err, sizeof(err)));
+    sui_busy_end();
+    snprintf(search_err, sizeof(search_err), "%s", r < 0 ? err : "");
+    LOG("search '%s': r=%d err=%s", search_q, r, err);
+    screen = SCR_SEARCH;
+}
+
 static void draw_vods(void) {
     char line[240], d[24], dt[24];
     int cols = clip_cols(), per = clip_per_page(), k;
@@ -905,42 +1506,44 @@ static void draw_vods(void) {
     if (tb) vod_act = 100 + tb;
     ui_draw_toast(SCR_H - 40);
 }
+#define BR_Y 78
 static void draw_browse(void) {
-    browse_sync();browse_edge_scroll();browse_visible();kc_status st;kc_status_get(&st);
-    gfx_clear(C_BG);text_bold(&font_title,MX,TOP_H+10,T("Explorar categorías"),C_TEXT);
+    browse_sync(); browse_edge_scroll(); browse_visible(); kc_status st; kc_status_get(&st);
+    gfx_clear(C_BG);
     char label[180];
-    kc_group groups[24];int ng=kc_groups(groups,24,k_show_mature);const char *gn=T("Todos los grupos");
-    for(int i=0;i<ng;i++)if(groups[i].id==browse_group)gn=groups[i].name;
-    /* button widths follow the translated labels; the group button gives way if the row gets too long */
-    int bw1=gfx_text_w(&font_bold,T("Buscar categoría"))+18,bw3=gfx_text_w(&font_bold,T("Actualizar"))+18,bw2=gfx_text_w(&font_bold,gn)+18;
-    if(bw1<147)bw1=147; if(bw3<110)bw3=110; if(bw2<160)bw2=160;
-    if(bw1+bw2+bw3+16>MW){bw2=MW-bw1-bw3-16;if(bw2<100)bw2=100;}
-    if(ui_button(MX,84,bw1,25,T("Buscar categoría"),0,BS_NORMAL,0))b_act=2;
-    if(ui_button(MX+bw1+8,84,bw2,25,gn,0,BS_NORMAL,0))b_act=3;
-    if(ui_button(MX+bw1+bw2+16,84,bw3,25,T("Actualizar"),0,BS_NORMAL,0))b_act=4;
-    if(st.running)snprintf(label,sizeof(label),T("Cargando: %d categorías / %d - página %d"),st.count,st.total,st.pages);
-    else if(st.error[0]&&!st.limited)snprintf(label,sizeof(label),T("Carga parcial: %d de %d. 2 / Actualizar: reintentar"),st.count,st.total);
-    else if(st.limited)snprintf(label,sizeof(label),T("%d de %d: límite Kick %d páginas - %d visibles"),st.count,st.total,st.pages,browse_n);
-    else snprintf(label,sizeof(label),T("%d disponibles - %d visibles - por espectadores"),st.count,browse_n);
-    gfx_text_fit(&font_small,MX,116,label,C_DIM,MW);
-    int first=browse_top*BCOLS,last=first+BCOLS*2;
-    for(int i=first;i<browse_n&&i<last;i++) {
-        kc_category c;if(!kc_get(browse_ids[i],&c))continue;
-        int x=MX+(i%BCOLS)*(BCW+12),y=140+(i/BCOLS-browse_top)*BCH;
-        gfx_rrect(x-2,y-2,BCW+4,BCW+4,5,(i==bsel&&!in_ptr.valid)?C_ACCENT:C_PANEL,255);
-        const kimg_t *im=thumb_get(c.art);
-        if(im)gfx_blit_scaled_round(im->px,im->w,im->h,x,y,BCW,BCW,4);
-        else {gfx_rect(x,y,BCW,BCW,C_PANEL2);gfx_text_fit(&font_small,x+6,y+BCW/2,"KICK",C_DIM,BCW-12);}
-        gfx_text_fit(&font_small,x,y+BCW+4,c.name,C_TEXT,BCW);
-        char count[24],line[64];fmt_count(c.viewers,count,sizeof(count));snprintf(line,sizeof(line),T("%s espectadores"),count);
-        gfx_text_fit(&font_small,x,y+BCW+21,line,C_DIM,BCW);
-        if(ui_click(x,y,BCW,BCH-6)){bsel=i;b_act=1;}
+    kc_group groups[24]; int ng = kc_groups(groups, 24, k_show_mature); const char *gn = T("Todos los grupos");
+    for (int i = 0; i < ng; i++) if (groups[i].id == browse_group) gn = groups[i].name;
+    if (st.running) snprintf(label, sizeof(label), T("Cargando: %d categorías / %d - página %d"), st.count, st.total, st.pages);
+    else if (st.error[0] && !st.limited) snprintf(label, sizeof(label), T("Carga parcial: %d de %d. 2 / Actualizar: reintentar"), st.count, st.total);
+    else if (st.limited) snprintf(label, sizeof(label), T("%d de %d: límite Kick %d páginas - %d visibles"), st.count, st.total, st.pages, browse_n);
+    else snprintf(label, sizeof(label), T("%d disponibles - %d visibles - por espectadores"), st.count, browse_n);
+    /* filtros activos (grupo / busqueda) como chips; el resto de la linea, estado del catalogo */
+    int cx = MX;
+    if (browse_group) { int w = chip(cx, 52, gn, 1, 200); if (ui_click(cx, 52, w, 20)) b_act = 3; cx += w + 6; }
+    if (browse_query[0]) { char q[90]; snprintf(q, sizeof q, "\"%s\"", browse_query); int w = chip(cx, 52, q, 1, 200); if (ui_click(cx, 52, w, 20)) b_act = 2; cx += w + 6; }
+    gfx_text_fit(&font_small, cx + 2, 54, label, C_FAINT, MX + MW - cx - 2);
+    int first = browse_top * BCOLS, last = first + BCOLS * 3;
+    gfx_clip(0, BR_Y - 6, SCR_W, SCR_H - 26 - (BR_Y - 6));
+    for (int i = first; i < browse_n && i < last; i++) {
+        kc_category c; if (!kc_get(browse_ids[i], &c)) continue;
+        int x = MX + (i % BCOLS) * (BCW + 12), y = BR_Y + (i / BCOLS - browse_top) * (BCH + 12);
+        int foc = i == bsel && !in_ptr.valid && nav_focus < 0;
+        int hov = cat_card(c.name, c.art, x, y, BCW, BCH, foc, 0);
+        if (foc || hov) {
+            char count[24], line[64]; fmt_k(c.viewers, count, sizeof(count)); snprintf(line, sizeof(line), T("%s espectadores"), count);
+            int lw = gfx_text_w(&font_small, line) + 12;
+            gfx_rrect(x + 6, y + 6, lw, 18, 4, 0x000000, 200); gfx_text(&font_small, x + 12, y + 7, line, C_TEXT);
+        }
+        if (ui_click(x, y, BCW, BCH) && y + BCH <= SCR_H - 26) { bsel = i; b_act = 1; }
     }
-    if(!browse_n)gfx_text_fit(&font_small,MX,175,st.running?T("Buscando categorías públicas..."):(st.error[0]&&!st.limited)?st.error:T("Sin resultados. Cambiá el grupo, la búsqueda o el filtro +18."),C_DIM,MW);
-    /* sin barra de desplazamiento verde en Categorias */
-    snprintf(label,sizeof(label),T("%d-%d de %d  A: canales  B: inicio  1: buscar  -: grupo arriba/abajo: mover"),browse_n?first+1:0,last<browse_n?last:browse_n,browse_n);
-    gfx_text_fit(&font_small,MX,456,label,C_FAINT,MW);
-    sidebar();int tb=topbar();if(tb)b_act=100+tb;
+    gfx_noclip();
+    if (!browse_n) gfx_text_fit(&font_body, MX, 175, st.running ? T("Buscando categorías públicas...") : (st.error[0] && !st.limited) ? st.error : T("Sin resultados. Cambiá el grupo, la búsqueda o el filtro +18."), C_DIM, MW);
+    int tb = topbar(); if (tb) b_act = 100 + tb;
+    {
+        const char *hb[] = { "A", T("Canales"), "B", T("Inicio"), "1", T("Buscar categoría"), "-", T("Grupo"), "2", T("Actualizar") };
+        int k = ui_hint_bar(hb, 5);
+        if (k == 1) b_act = 5; else if (k == 2) b_act = 2; else if (k == 3) b_act = 3; else if (k == 4) b_act = 4;
+    }
 }
 static void browse_search(void) {
     char q[64];snprintf(q,sizeof(q),"%s",browse_query);
@@ -957,136 +1560,101 @@ static void browse_groups_dialog(void) {
 static void browse_open(void) {
     browse_sync();if(bsel<0||bsel>=browse_n)return;
     kc_category c;if(!kc_get(browse_ids[bsel],&c)||(!k_show_mature&&c.mature))return;
-    active_category=c;cat_sel=sel=scroll=scroll_t=0;screen=SCR_HOME;load_live(1);
+    active_category=c;cat_sel=sel=scroll=scroll_t=0;screen=SCR_LIVE;load_live(1);
 }
 /* ---------------------------------------------------------------- pagina de canal */
 static int c_act = 0, c_arg = 0;
-#define PV_X 16
-#define PV_Y 196
-#define PV_W 256
-#define PV_H 144
-#define VX   12
-#define VY   (PV_Y + PV_H + 24)
-#define VTW  140
-#define VTH  79
 #define CF_CLIPS 10                 /* foco del boton Clips en la pagina de canal */
-static void hover_slab(int x, int y, int w, int h, int o) {
-    gfx_rect(x, y, w, h, C_ACCENT);
-    gfx_tri(x, y, x + o, y - o, x + o, y, C_ACCENT);
-    gfx_tri(x + w, y + h, x + w + o, y + h - o, x + w, y + h - o, C_ACCENT);
-    gfx_rect(x + w, y - o, o, h, C_ACCENT);
-    gfx_rect(x + o, y - o, w - o, o, C_ACCENT);
-}
-
 static void draw_channel(void) {
     const kstream_t *s = &chan;
-    char v[24], line[160];
-    gfx_clear(C_BG);
-    /* banner */
-    const kimg_t *bn = thumb_get(s->banner);
-    if (bn) gfx_blit_scaled(bn->px, bn->w, bn->h, 0, TOP_H, SCR_W, 96);
-    else gfx_vgrad(0, TOP_H, SCR_W, 96, gfx_mix(s->color, C_BG, 60), C_BG);
-    gfx_vgrad(0, TOP_H + 56, SCR_W, 40, gfx_mix(C_BG, 0, 0), C_BG);
-    /* cabecera */
-    gfx_circle(16 + 32, TOP_H + 58 + 32, 35, C_BG, 255);
-    avatar(s, s->avatar, 16, TOP_H + 58, 64, s->live > 0);
-    int nx = 100, ny = TOP_H + 104;
-    text_bold(&font_title, nx, ny, s->name, C_TEXT);
+    char v[24], line[200];
+    int W = SCR_W, wide = gfx_widescreen();
+    gfx_clear(0x000000);
+    /* destacado: miniatura del directo (o el banner del canal si esta offline) */
+    {
+        const kimg_t *im = NULL;
+        if (s->live > 0) { char hd[768]; hd_thumb(s->thumb, hd, sizeof hd); im = thumb_get(hd); if (!im) im = thumb_get(s->thumb); }
+        if (!im) im = thumb_get(s->banner);
+        if (!im && s->live <= 0) im = thumb_get(s->thumb);
+        if (im) draw_hero(im, wide ? SCR_H : 360);
+        else gfx_vgrad(0, 0, W, 300, gfx_mix(s->color, 0, 120), 0);
+    }
+    int iy = 112;
+    if (s->live > 0) { int lw = live_badge(16, 62); view_badge(16 + lw + 6, 62, s->viewers); }
+    else chip(16, 62, T("Offline"), 0, 0);
+    avatar(s, s->avatar, 16, iy, 64, s->live > 0);
+    int nx = 94;
+    text_bold(&font_title, nx, iy + 2, s->name, C_TEXT);
     int nw = gfx_text_w(&font_title, s->name) + 1;
-    if (s->verified) { gfx_circle(nx + nw + 12, ny + 13, 8, C_ACCENT, 255); gfx_icon(IC_OK, nx + nw + 12, ny + 13, 10, C_DARK); nw += 24; }
-    if (s->live > 0) live_pill(nx + nw + 8, ny + 6);
-    else chip(nx + nw + 8, ny + 4, T("Offline"), 0, 0);
+    if (s->verified) { gfx_circle(nx + nw + 12, iy + 15, 8, C_ACCENT, 255); gfx_icon(IC_OK, nx + nw + 12, iy + 15, 10, C_DARK); }
     fmt_count(s->followers, v, sizeof(v));
     snprintf(line, sizeof(line), T("%s seguidores%s"), v, s->mock ? T("   \xc2\xb7  [DEMO]") : "");
-    gfx_text(&font_small, nx, ny + 30, line, C_DIM);
-    const kimg_t *ca=thumb_get(s->catart);
-    if(ca)gfx_blit_scaled_round(ca->px,ca->w,ca->h,568,146,48,48,4);
-    /* vista previa */
-    const kimg_t *th = thumb_get(s->thumb);
-    if (th) gfx_blit_scaled_round(th->px, th->w, th->h, PV_X, PV_Y, PV_W, PV_H, 10);
-    else if (s->live > 0) placeholder(s, PV_X, PV_Y, PV_W, PV_H, &font_big);
-    else gfx_vgrad(PV_X, PV_Y, PV_W, PV_H, gfx_mix(s->color, C_BG, 40), C_BG);
-    if (s->live > 0) {
-        int hov = ui_hover(PV_X, PV_Y, PV_W, PV_H);
-        gfx_rect_a(PV_X, PV_Y, PV_W, PV_H, 0x000000, hov ? 40 : 90);
-        gfx_circle(PV_X + PV_W / 2, PV_Y + PV_H / 2, 30, C_ACCENT, 255);
-        gfx_icon(IC_PLAY, PV_X + PV_W / 2 + 3, PV_Y + PV_H / 2, 26, C_DARK);
-        live_pill(PV_X + 8, PV_Y + 8);
-        viewers_pill(PV_X + 8, PV_Y + PV_H - 25, s->viewers, T(" espectadores"));
-        if (ui_click(PV_X, PV_Y, PV_W, PV_H)) c_act = 1;
-    } else {
-        gfx_rect_a(PV_X, PV_Y, PV_W, PV_H, 0x000000, 150);
-        gfx_text_c(&font_bold, PV_X + PV_W / 2, PV_Y + PV_H / 2 - 9, T("Sin transmisi\xc3\xb3n ahora"), C_DIM);
-    }
-    /* informacion */
-    int ix = PV_X + PV_W + 16, iw = SCR_W - ix - 16, iy = PV_Y;
-    gfx_rrect(ix, iy, iw, PV_H, 10, C_PANEL, 255);
-    gfx_rframe(ix, iy, iw, PV_H, 10, 1, C_LINE, 255);
+    if (s->cat[0]) { int l = strlen(line); snprintf(line + l, sizeof(line) - l, " \xc2\xb7 %s", s->cat); }
+    if (s->lang[0]) { int l = strlen(line); snprintf(line + l, sizeof(line) - l, " \xc2\xb7 %s", s->lang); }
+    gfx_text_fit(&font_body, nx, iy + 30, line, C_DIM, W * 62 / 100);
+    if (s->mature) { gfx_rrect(nx, iy + 52, 34, 18, 4, C_LIVE, 255); gfx_text(&font_small, nx + 7, iy + 53, "+18", 0xFFFFFF); nx += 40; }
     {
-        char **ln; int n = ui_wrap(&font_bold, s->live > 0 ? (s->title[0] ? s->title : T("(sin t\xc3\xadtulo)")) : (chan_err[0] ? chan_err : T("El canal no est\xc3\xa1 en vivo.")), iw - 24, &ln), k;
-        for (k = 0; k < n && k < 2; k++) text_bold(&font_bold, ix + 12, iy + 10 + k * 19, ln[k], C_TEXT);
-        int yy = iy + 14 + (n < 2 ? n : 2) * 19;
+        char **ln; int n = ui_wrap(&font_bold, s->live > 0 ? (s->title[0] ? s->title : T("(sin t\xc3\xadtulo)")) : (chan_err[0] ? chan_err : T("El canal no est\xc3\xa1 en vivo.")), W * 62 / 100, &ln), k;
+        for (k = 0; k < n && k < 2; k++) text_bold(&font_bold, 94, iy + 74 + k * 19 - (s->mature ? 0 : 20), ln[k], C_TEXT);
         for (k = 0; k < n; k++) free(ln[k]);
         free(ln);
-        int cx = ix + 12;
-        if (s->cat[0]) cx += chip(cx, yy, s->cat, 0, iw - 30) + 6;
-        if (s->lang[0] && cx < ix + iw - 60) cx += chip(cx, yy, s->lang, 0, ix + iw - cx - 12) + 6;
-        if (s->mature && cx < ix + iw - 40) { gfx_rrect(cx, yy, 34, 20, 10, C_LIVE, 255); gfx_text(&font_small, cx + 7, yy + 2, "+18", 0xFFFFFF); }
-        yy += 28;
-        if (s->live > 0) {
-            char since[40]; fmt_since(s->start, since, sizeof(since));
-            fmt_count(s->viewers, v, sizeof(v));
-            gfx_circle(ix + 16, yy + 8, 4, C_LIVE, 255);
-            snprintf(line, sizeof(line), T("%s espectadores%s%s"), v, since[0] ? "  \xc2\xb7  " : "", since);
-            gfx_text_fit(&font_small, ix + 26, yy, line, C_DIM, iw - 36);
-            yy += 20;
-        }
-        if (s->bio[0]) {
-            n = ui_wrap(&font_small, s->bio, iw - 24, &ln);
-            for (k = 0; k < n && yy + 15 < iy + PV_H - 76; k++, yy += 15) gfx_text(&font_small, ix + 12, yy, ln[k], C_FAINT);
-            for (k = 0; k < n; k++) free(ln[k]);
-            free(ln);
-        }
     }
-    if(ui_button(ix+10,PV_Y+PV_H-64,152,24,social_label(s->slug),IC_HEART,BS_ACCENT,chan_focus==3&&!in_ptr.valid))c_act=6;
-    if(ui_button(ix+170,PV_Y+PV_H-64,152,24,T("Suscribirse"),0,BS_NORMAL,chan_focus==4&&!in_ptr.valid))c_act=7;
-    /* Compact controls leave room for real live thumbnails below the player. */
-    int by=PV_Y+PV_H-34;
-    if(s->live>0&&ui_button(ix+10,by,90,28,T("Ver vivo"),IC_PLAY,BS_ACCENT,chan_focus==0&&!in_ptr.valid))c_act=1;
-    if(ui_button(ix+108,by,110,28,k_server[0]?T("Modo"):T("Directo"),0,BS_NORMAL,chan_focus==1&&!in_ptr.valid))c_act=2;
-    if(ui_button(ix+226,by,96,28,T("Volver"),IC_BACK,BS_NORMAL,chan_focus==2&&!in_ptr.valid))c_act=3;
-    /* videos recientes: misma fila y cartas que TwichWii, acento verde de Kick */
-    text_bold(&font_bold, VX, VY - 22, T("Videos recientes"), C_TEXT);
+    if (s->live > 0) {
+        char since[40]; fmt_since(s->start, since, sizeof(since));
+        fmt_count(s->viewers, v, sizeof(v));
+        snprintf(line, sizeof(line), T("%s espectadores%s%s"), v, since[0] ? "  \xc2\xb7  " : "", since);
+        gfx_circle(100, iy + 101 + 8, 4, C_ACCENT, 255);
+        gfx_text_fit(&font_small, 110, iy + 101, line, C_DIM, W * 60 / 100);
+    }
+    /* botones (mismo orden de foco que la v1.3: Ver, Modo, Volver, Seguir, Suscribirse) */
+    {
+        int by = 252, x = 16, bh = 30, w;
+        if (s->live > 0) { w = gfx_text_w(&font_bold, T("Ver vivo")) + 50; if (ui_button(x, by, w, bh, T("Ver vivo"), IC_PLAY, BS_ACCENT, chan_focus == 0 && !in_ptr.valid)) c_act = 1; x += w + 10; }
+        const char *ml = k_server[0] ? T("Modo") : T("Directo");
+        w = gfx_text_w(&font_bold, ml) + 30; if (ui_button(x, by, w, bh, ml, 0, BS_NORMAL, chan_focus == 1 && !in_ptr.valid)) c_act = 2; x += w + 10;
+        w = gfx_text_w(&font_bold, T("Volver")) + 50; if (ui_button(x, by, w, bh, T("Volver"), IC_BACK, BS_NORMAL, chan_focus == 2 && !in_ptr.valid)) c_act = 3; x += w + 10;
+        const char *sl = social_label(s->slug);
+        w = gfx_text_w(&font_bold, sl) + 50; if (ui_button(x, by, w, bh, sl, IC_HEART, BS_NORMAL, chan_focus == 3 && !in_ptr.valid)) c_act = 6; x += w + 10;
+        w = gfx_text_w(&font_bold, T("Suscribirse")) + 30; if (x + w <= W - 12 && ui_button(x, by, w, bh, T("Suscribirse"), 0, BS_NORMAL, chan_focus == 4 && !in_ptr.valid)) c_act = 7;
+    }
+    /* videos recientes: tarjetas anchas, gris + "no disponible" si no se pueden reproducir */
+    int vy = 320, gap = 14, vtw = (W - 32 - 3 * gap) / 4, vth = vtw * 9 / 16;
+    if (vth > 92) vth = 92;
+    row_title_pair(16, vy - 26, T("Videos| recientes"));
     { int cw = gfx_text_w(&font_small, T("Clips")) + 44; if (cw < 96) cw = 96;
-      if (ui_button(SCR_W - 12 - cw, VY - 26, cw, 22, T("Clips"), IC_PLAY, BS_NORMAL, chan_focus == CF_CLIPS && !in_ptr.valid)) c_act = 8; }
-    if (!vods.n) gfx_text(&font_small, VX + 150, VY - 21, vods_err[0] ? vods_err : T("(sin videos con miniatura disponible)"), C_FAINT);
+      if (ui_button(W - 16 - cw, vy - 30, cw, 24, T("Clips"), IC_PLAY, BS_NORMAL, chan_focus == CF_CLIPS && !in_ptr.valid)) c_act = 8; }
+    if (!vods.n) gfx_text_fit(&font_small, 16, vy + 10, vods_err[0] ? vods_err : T("(sin videos con miniatura disponible)"), C_FAINT, W - 32);
     { int k, nv = vods.n < 4 ? vods.n : 4;
       for (k = 0; k < nv; k++) {
         const kvod_t *vd = &vods.v[k];
-        int x = VX + k * (VTW + 16), yy = VY;
-        int foc = (chan_focus == 6 + k && !in_ptr.valid), hov = ui_hover(x, yy - 6, VTW + 6, VTH + 26);
-        int ox = x, oy = yy;
-        if (foc || hov) { hover_slab(x, yy, VTW, VTH, 5); ox += 5; oy -= 5; }
+        int x = 16 + k * (vtw + gap), y = vy;
+        int foc = (chan_focus == 6 + k && !in_ptr.valid), hov = ui_hover(x, y, vtw, vth + 20);
         const kimg_t *im = thumb_get(vd->thumb);
-        if (im) gfx_blit_scaled(im->px, im->w, im->h, ox, oy, VTW, VTH);
-        else { gfx_vgrad(ox, oy, VTW, VTH, gfx_mix(C_ACCENT, C_BG, 160), C_BG); gfx_icon(IC_PLAY, ox + VTW / 2, oy + VTH / 2, 18, C_DIM); }
+        if (im) blit_cover(im, x, y, vtw, vth, 8);
+        else { gfx_rrect(x, y, vtw, vth, 8, 0x1F3A14, 255); gfx_icon(IC_PLAY, x + vtw / 2, y + vth / 2, 18, C_DIM); }
         if (!vd->playable) {
-            gfx_rect_a(ox, oy, VTW, VTH, 0x000000, 150);
-            const char *nb = T("no disponible"); int nw = gfx_text_w(&font_small, nb) + 10;
-            if (nw + 8 < VTW) { int bx = ox + (VTW - nw) / 2, by = oy + VTH / 2 - 8; gfx_rrect(bx, by, nw, 17, 3, C_WARN, 230); gfx_text(&font_small, bx + 5, by + 1, nb, C_DARK); }
+            gfx_rect_a(x, y, vtw, vth, 0x000000, 150);
+            const char *nb = T("no disponible"); int nwb = gfx_text_w(&font_small, nb) + 10;
+            if (nwb + 8 < vtw) { int bx = x + (vtw - nwb) / 2, bby = y + vth / 2 - 8; gfx_rrect(bx, bby, nwb, 17, 3, C_WARN, 230); gfx_text(&font_small, bx + 5, bby + 1, nb, C_DARK); }
         }
         char d[24]; fmt_dur(vd->duration, d, sizeof(d));
         int dw = gfx_text_w(&font_small, d) + 8;
-        gfx_rrect(ox + 4, oy + 4, dw, 17, 3, 0x000000, 180); gfx_text(&font_small, ox + 8, oy + 5, d, 0xFFFFFF);
+        if (vd->duration > 0) { gfx_rrect(x + 5, y + 5, dw, 17, 3, 0x000000, 190); gfx_text(&font_small, x + 9, y + 6, d, 0xFFFFFF); }
         char ag[32]; fmt_ago(vd->created, ag, sizeof(ag));
-        if (ag[0]) { int aw = gfx_text_w(&font_small, ag) + 8; gfx_rrect(ox + 4, oy + VTH - 21, aw, 17, 3, 0x000000, 180); gfx_text(&font_small, ox + 8, oy + VTH - 20, ag, 0xFFFFFF); }
-        gfx_text_fit(&font_small, x, yy + VTH + 3, vd->title, foc || hov ? C_ACCENT : (vd->playable ? C_TEXT : C_FAINT), VTW + 4);
-        if (ui_click(x, yy - 6, VTW + 6, VTH + 26)) { c_act = 5; c_arg = k; }
+        if (ag[0]) { int aw = gfx_text_w(&font_small, ag) + 8; gfx_rrect(x + 5, y + vth - 22, aw, 17, 3, 0x000000, 190); gfx_text(&font_small, x + 9, y + vth - 21, ag, 0xFFFFFF); }
+        if (foc || hov) gfx_rframe(x - 3, y - 3, vtw + 6, vth + 6, 10, 3, C_ACCENT, 255);
+        gfx_text_fit(&font_small, x, y + vth + 5, vd->title[0] ? vd->title : T("(sin t\xc3\xadtulo)"), foc || hov ? C_ACCENT : (vd->playable ? C_TEXT : C_FAINT), vtw);
+        if (ui_click(x, y, vtw, vth + 20)) { c_act = 5; c_arg = k; }
       }
     }
     int tb = topbar();
     if (tb) c_act = 100 + tb;
-    ui_draw_toast(SCR_H - 30);
+    {
+        const char *hb[] = { "A", T("Seleccionar"), "B", T("Volver"), "-", T("Clips"), "2", T("Actualizar"), "+", T("Categor\xc3\xad" "as") };
+        int k = ui_hint_bar(hb, 5);
+        if (k == 1) c_act = 3; else if (k == 2) c_act = 8; else if (k == 3) c_act = 9; else if (k == 4) c_act = 100 + TB_BROWSE;
+    }
+    ui_draw_toast(SCR_H - 34);
 }
 
 /* ---------------------------------------------------------------- clips */
@@ -1153,8 +1721,9 @@ static void draw_clips(void) {
 
 /* ---------------------------------------------------------------- pantalla completa */
 static unsigned char rowsrc[SCR_H];
-#define OSD_TOP 60
-#define OSD_BOT (SCR_H - 52)
+#define BAND_H 58                   /* banda inferior opaca: progreso + botones + ayuda */
+#define CHAT_X (gfx_widescreen()?SCR_W-262:428)
+#define CHAT_W (SCR_W-CHAT_X)
 static void draw_vu(int x, int y, int w, int h) {
     float l = tp_audio_level();
     int n = 16, i, bw = (w - (n - 1) * 2) / n;
@@ -1163,47 +1732,248 @@ static void draw_vu(int x, int y, int w, int h) {
         gfx_rrect(x + i * (bw + 2), y, bw, h, 2, on ? (i > 12 ? C_WARN : C_ACCENT) : C_PANEL2, 255);
     }
 }
-static void draw_osd(void) {
-    const kstream_t *c = &pinfo;
-    char s[240], v[24];
-    gfx_vgrad(0, 0, SCR_W, OSD_TOP, 0x000000, gfx_mix(0x000000, C_BG2, 120));
-    gfx_rect(0, OSD_BOT, SCR_W, SCR_H - OSD_BOT, C_BG2);
-    gfx_rect(0, OSD_BOT, SCR_W, 1, 0x000000);
-    avatar(c, c->avatar, 14, 12, 36, tp_state() == TP_PLAYING);
-    text_bold(&font_bold, 62, 10, c->name, C_TEXT);
-    int nw = gfx_text_w(&font_bold, c->name) + 1;
-    if (watching_clip) chip(62 + nw + 10, 9, T("Clip"), 1, 0);
-    else if (watching_vod) chip(62 + nw + 10, 9, T("VOD"), 1, 0);
-    else if (tp_state() == TP_PLAYING) live_pill(62 + nw + 10, 11);
-    gfx_text_fit(&font_small, 62, 32, c->title, C_DIM, 470);
-    fmt_count(c->viewers, v, sizeof(v));
-    if (watching_media()) { char vv[48]; snprintf(vv, sizeof(vv), T("%s vistas"), v); gfx_text(&font_small, SCR_W - 104 - gfx_text_w(&font_small, vv) + 92, 11, vv, C_TEXT); }
-    else {
-    gfx_circle(SCR_W - 96, 19, 4, C_LIVE, 255);
-    gfx_text(&font_small, SCR_W - 88, 11, v, C_TEXT);
-    }
-    wordmark(SCR_W - 104, 26);
-    if (tp_state() == TP_ERROR) snprintf(s, sizeof(s), T("Se cort\xc3\xb3: %s"), tp_error());
-    else snprintf(s, sizeof(s), T("%s \xc2\xb7 %s \xc2\xb7 %.0f fps \xc2\xb7 vol %d%%"), tp_status(), k_server[0] ? pm_name(k_play_mode) : tp_mode_text(), tp_fps(), tp_volume() * 100 / 255);
-    gfx_text_fit(&font_bold, 16, OSD_BOT + 8, s, C_TEXT, SCR_W-40);
-    if (!watching_media() && !ui_toast_visible()) gfx_text_fit(&font_small, 16, OSD_BOT + 30, T("B: volver  +: pantalla  1: escribir  -: seguir  2: suscribir"), C_FAINT, SCR_W-310);
-    if (!watching_media()) {
-    if(ui_button(SCR_W-280,OSD_BOT+26,132,24,social_label(pinfo.slug),IC_HEART,BS_ACCENT,0))watch_social_pressed=1;
-    if(ui_button(SCR_W-140,OSD_BOT+26,132,24,T("Suscribirse"),0,BS_NORMAL,0))watch_social_pressed=2;
-    } else if (!ui_toast_visible()) {
-        if (watching_clip) {
-        char cb[200]; snprintf(cb, sizeof(cb), T("por %s"), cur_clip.creator[0] ? cur_clip.creator : "?");
-        int l = strlen(cb); snprintf(cb + l, sizeof(cb) - l, "   \xc2\xb7   %s", T("B: volver   Izq/Der: volumen   A: mostrar/ocultar"));
-        gfx_text_fit(&font_small, 16, OSD_BOT + 30, cb, C_DIM, SCR_W - 40);
-        } else {
-        gfx_text_fit(&font_small, 16, OSD_BOT + 30, T("B: volver   Izq/Der: volumen   A: mostrar/ocultar"), C_DIM, SCR_W - 40);
-        }
-    }
-    ui_draw_toast(SCR_H);   /* en la barra inferior: el compositor solo muestra esas filas */
+static void fmt_hms(long t, char *o, int sz) {
+    if (t < 0) t = 0;
+    if (t >= 3600) snprintf(o, sz, "%ld:%02ld:%02ld", t / 3600, (t / 60) % 60, t % 60);
+    else snprintf(o, sz, "%ld:%02ld", t / 60, t % 60);
 }
-
-#define CHAT_X (gfx_widescreen()?SCR_W-240:448)
-#define CHAT_W (SCR_W-CHAT_X)
+/* segundos desde el inicio del directo (UTC de Kick); -1 si el reloj de la Wii no sirve */
+static long live_uptime(const char *start) {
+    int Y, M, D, h, m, s;
+    if (!start[0] || sscanf(start, "%d-%d-%d%*c%d:%d:%d", &Y, &M, &D, &h, &m, &s) != 6) return -1;
+    if (sh_clock_now() < 1700000000L) return -1;
+    long t = (long)sh_clock_now() + k_time_off - (days_from_civil(Y, M, D) * 86400L + h * 3600 + m * 60 + s);
+    return t >= 0 && t < 86400L * 7 ? t : -1;
+}
+/* tarjeta arriba a la izquierda (avatar + EN VIVO, nombre, espectadores, titulo, categoria/idioma).
+ * Es un "hueco" del video: el video no se dibuja ahi. */
+static void draw_info_card(void) {
+    const kstream_t *c = &pinfo;
+    char v[24], t[64];
+    int x = 10, y = 8, maxw = (watch_details ? CHAT_X : SCR_W) - 30;
+    int nw = gfx_text_w(&font_title, c->name) + 28 + 60, tw = gfx_text_w(&font_small, c->title);
+    int w = 78 + (nw > tw ? nw : tw) + 14;
+    if (w > maxw * 70 / 100) w = maxw * 70 / 100;
+    if (w < 240) w = 240;
+    int h = 80;
+    gfx_rrect(x, y, w, h, 12, 0x000000, 200);
+    gfx_video_mask_rect(x, y, w, h);
+    avatar(c, c->avatar, x + 8, y + 6, 54, tp_state() == TP_PLAYING);
+    if (watching_media()) { chip(x + 12, y + 56, watching_vod ? T("VOD") : T("Clip"), 1, 0); }
+    else { const char *lt = T("EN VIVO"); int lw = gfx_text_w(&font_small, lt) + 12; gfx_rrect(x + 35 - lw / 2, y + 54, lw, 18, 6, C_ACCENT, 255); text_bold(&font_small, x + 35 - lw / 2 + 6, y + 55, lt, C_DARK); }
+    int tx = x + 74;
+    text_bold(&font_title, tx, y + 4, c->name, C_TEXT);
+    int ex = tx + gfx_text_w(&font_title, c->name) + 8;
+    if (c->verified) { gfx_circle(ex + 8, y + 16, 8, C_ACCENT, 255); gfx_icon(IC_OK, ex + 8, y + 16, 10, C_DARK); ex += 24; }
+    fmt_k(c->viewers, v, sizeof v);
+    if (watching_media()) snprintf(t, sizeof t, T("%s vistas"), v); else snprintf(t, sizeof t, "%s", v);
+    gfx_icon(IC_USER, ex + 7, y + 16, 12, C_TEXT);
+    if (ex + 16 < x + w - 10) gfx_text_fit(&font_small, ex + 16, y + 8, t, C_TEXT, x + w - ex - 22);
+    gfx_text_fit(&font_small, tx, y + 32, c->title[0] ? c->title : T("(sin t\xc3\xadtulo)"), C_TEXT, w - 84);
+    int cx = tx;
+    if (c->cat[0]) { int cw = gfx_text_w(&font_small, c->cat) + 12; if (cw > w - 90) cw = w - 90; gfx_rrect(cx, y + 54, cw, 18, 4, 0x1A1C20, 255); gfx_text_fit(&font_small, cx + 6, y + 55, c->cat, C_ACCENT, cw - 10); cx += cw + 6; }
+    if (c->lang[0] && cx + 40 < x + w) { int lw = gfx_text_w(&font_small, c->lang) + 12; gfx_rrect(cx, y + 54, lw, 18, 4, 0x1A1C20, 255); gfx_text(&font_small, cx + 6, y + 55, c->lang, C_TEXT); }
+}
+/* smart tv: con el chat abierto (sin pantalla completa) la tarjeta grande tapaba media imagen; en su
+   lugar una tira fina sobre el borde de abajo del video, con los mismos datos en una linea:
+   avatar, nombre, verificado, EN VIVO/VOD, espectadores, titulo, categoria e idioma (si entran). */
+#define STRIP_H 30
+static void draw_info_strip(void) {
+    const kstream_t *c = &pinfo;
+    char v[24], t[64];
+    int w = CHAT_X, y = SCR_H - BAND_H - STRIP_H, cy = y + STRIP_H / 2, x;
+    gfx_rect(0, y, w, STRIP_H, 0x0B0C0E);
+    gfx_rect(0, y, w, 1, 0x2A2D33);
+    gfx_video_mask_rect(0, y, w, STRIP_H);
+    avatar(c, c->avatar, 10, y + 4, STRIP_H - 8, tp_state() == TP_PLAYING);
+    x = 10 + STRIP_H - 8 + 8;
+    int nmax = w * 30 / 100, nw = gfx_text_w(&font_bold, c->name); if (nw > nmax) nw = nmax;
+    gfx_text_fit(&font_bold, x, cy - font_bold.line_h / 2, c->name, C_TEXT, nw); gfx_text_fit(&font_bold, x + 1, cy - font_bold.line_h / 2, c->name, C_TEXT, nw);
+    x += nw + 6;
+    if (c->verified) { gfx_circle(x + 6, cy, 6, C_ACCENT, 255); gfx_icon(IC_OK, x + 6, cy, 8, C_DARK); x += 16; }
+    {
+        const char *lt = watching_media() ? (watching_vod ? T("VOD") : T("Clip")) : T("EN VIVO");
+        int lw = gfx_text_w(&font_small, lt) + 10;
+        gfx_rrect(x, cy - 8, lw, 16, 4, C_ACCENT, 255); text_bold(&font_small, x + 5, cy - 8, lt, C_DARK);
+        x += lw + 8;
+    }
+    fmt_k(c->viewers, v, sizeof v);
+    if (watching_media()) snprintf(t, sizeof t, T("%s vistas"), v); else snprintf(t, sizeof t, "%s", v);
+    gfx_icon(IC_USER, x + 5, cy, 10, C_DIM); x += 13;
+    gfx_text(&font_small, x, cy - font_small.line_h / 2, t, C_TEXT); x += gfx_text_w(&font_small, t) + 10;
+    /* derecha: categoria e idioma (chips chicos) */
+    int right = w - 8;
+    if (c->lang[0]) { int lw = gfx_text_w(&font_small, c->lang) + 10; if (right - lw > x + 120) { right -= lw; gfx_rrect(right, cy - 8, lw, 16, 4, 0x1A1C20, 255); gfx_text(&font_small, right + 5, cy - 8, c->lang, C_TEXT); right -= 4; } }
+    if (c->cat[0]) { int cw = gfx_text_w(&font_small, c->cat) + 10; if (cw > 130) cw = 130; if (right - cw > x + 90) { right -= cw; gfx_rrect(right, cy - 8, cw, 16, 4, 0x1A1C20, 255); gfx_text_fit(&font_small, right + 5, cy - 8, c->cat, C_ACCENT, cw - 8); right -= 6; } }
+    if (right - x > 30) gfx_text_fit(&font_small, x, cy - font_small.line_h / 2, c->title[0] ? c->title : T("(sin t\xc3\xadtulo)"), C_DIM, right - x - 4);
+}
+/* botones redondos (corazon = Seguir/Favorito, estrella = Suscribirse, globo = Escribir) */
+static int round_btn(int cx, int cy, int icon, const char *tip, int on) {
+    int hov = ui_hover(cx - 15, cy - 15, 30, 30);
+    gfx_circle(cx, cy, 15, hov ? C_ACCENT : 0x000000, hov ? 255 : 190);
+    gfx_ring(cx, cy, 15, 1, on ? C_ACCENT : 0x5A5D63, 255);
+    gfx_icon(icon, cx, cy, 14, hov ? C_DARK : C_TEXT);
+    if (hov && tip) { int tw = gfx_text_w(&font_small, tip) + 12; gfx_rrect(cx - tw / 2, cy - 40, tw, 18, 4, 0x000000, 220); gfx_text(&font_small, cx - tw / 2 + 6, cy - 39, tip, C_TEXT); }
+    return ui_click(cx - 15, cy - 15, 30, 30);
+}
+/* smart tv: controles de la banda con el puntero (resalte + A) */
+enum { KA_PAUSE = 1, KA_MUTE, KA_VOL, KA_LIVE, KA_SEEK, KA_QUAL, KA_LAYOUT, KA_OSD, KA_BTN };
+static int kctl_act = 0; static double kctl_val = 0; static u32 kctl_btn = 0;
+static int kseek_drag = 0, kvol_drag = 0; static double kdrag_frac = 0;
+static int kvol_before = 160;
+static int kctl_box(int cx, int cy, int bw, int bh, int act) {
+    int x = cx - bw / 2, y = cy - bh / 2, hov = ui_hover(x, y, bw, bh);
+    if (hov) { gfx_rrect(x, y, bw, bh, 6, (in_ptr.held & WPAD_BUTTON_A) ? 0x4A4D55 : 0x3A3D44, 255); gfx_rframe(x, y, bw, bh, 6, 1, C_ACCENT, 255); }
+    if (ui_click(x, y, bw, bh)) kctl_act = act;
+    return hov;
+}
+static void fmt_neg(double t, char *o, int sz) { long s = (long)(t + 0.5); if (s < 0) s = 0; if (s >= 3600) snprintf(o, sz, "-%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60); else snprintf(o, sz, "-%ld:%02ld", s / 60, s % 60); }
+/* chip de calidad: tambien se elige con el puntero */
+static void quality_chip(int right, int cy, int big) {
+    char q[16];
+    if (curpic && tp_has_video()) snprintf(q, sizeof q, "%dp", curpic->h); else snprintf(q, sizeof q, "%s", tp_state() == TP_PLAYING ? T("Audio") : "...");
+    const Font *f = big ? &font_bold : &font_small;
+    int h = big ? 28 : 20, qw = gfx_text_w(f, q) + (big ? 22 : 16), x = right - qw;
+    int hov = ui_hover(x, cy - h / 2, qw, h);
+    gfx_rrect(x, cy - h / 2, qw, h, h / 2, hov ? C_ACCENT : 0x000000, hov ? 255 : 200);
+    gfx_rframe(x, cy - h / 2, qw, h, h / 2, big ? 2 : 1, C_ACCENT, 255);
+    gfx_text_c(f, x + qw / 2, cy - f->line_h / 2, q, hov ? C_DARK : C_TEXT);
+    if (hov) { const char *tip = T("Calidad"); int tw = gfx_text_w(&font_small, tip) + 12; gfx_rrect(x + qw / 2 - tw / 2, cy - h / 2 - 22, tw, 18, 4, 0x000000, 220); gfx_text(&font_small, x + qw / 2 - tw / 2 + 6, cy - h / 2 - 21, tip, C_TEXT); }
+    if (ui_click(x, cy - h / 2, qw, h)) kctl_act = KA_QUAL;
+}
+static int quality_chip_w(int big) {
+    char q[16];
+    if (curpic && tp_has_video()) snprintf(q, sizeof q, "%dp", curpic->h); else snprintf(q, sizeof q, "%s", tp_state() == TP_PLAYING ? T("Audio") : "...");
+    return gfx_text_w(big ? &font_bold : &font_small, q) + (big ? 22 : 16);
+}
+static void watch_buttons(int right, int cy) {
+    int x = right - quality_chip_w(1);
+    quality_chip(right, cy, 1);
+    x -= 26;
+    if (round_btn(x, cy, IC_CHAT, T("Escribir"), 0)) chat_write_pressed = 1;
+    x -= 38;
+    if (round_btn(x, cy, IC_USER, T("Suscribirse"), 0)) watch_social_pressed = 2;
+    x -= 38;
+    if (round_btn(x, cy, IC_HEART, social_label(pinfo.slug), social_favorite(pinfo.slug))) watch_social_pressed = 1;
+}
+/* ayuda de abajo: entran los items que caben; un clic en un item hace lo mismo que su boton */
+static void band_hints(const char *const *hb, const u32 *act, int n) {
+    int i, tot = 0, k = 0;
+    for (i = 0; i < n; i++) { int w = 22 + gfx_text_w(&font_small, hb[2 * i + 1]) + 18; if (tot + w > SCR_W - 16) break; tot += w; k++; }
+    int hit = ui_hint_bar(hb, k);
+    if (hit >= 0 && hit < k) {
+        u32 a = act[hit];
+        if (a == WPAD_BUTTON_UP) kctl_act = KA_PAUSE;
+        else if (a == WPAD_BUTTON_DOWN) kctl_act = KA_LIVE;
+        else if (a == WPAD_BUTTON_PLUS) kctl_act = KA_LAYOUT;
+        else if (a == WPAD_BUTTON_A) kctl_act = KA_OSD;
+        else if (a) { kctl_act = KA_BTN; kctl_btn = a; }
+    }
+}
+/* banda de abajo: pausa, volumen, tiempo / ir al vivo, barra (clip/VOD: buscar) + ayuda */
+static void draw_band(void) {
+    int y = SCR_H - BAND_H, cy = y + 12, media = watching_media(), paused = tp_paused();
+    gfx_rect(0, y, SCR_W, BAND_H, 0x000000);
+    char tm[48], st[160];
+    double frac = 1.0, dur = 0, pos = 0;
+    /* pausa / reanudar */
+    kctl_box(22, cy, 24, 22, KA_PAUSE);
+    gfx_icon(paused || tp_state() == TP_ENDED ? IC_PLAY : IC_PAUSE, 22, cy, 12, C_TEXT);
+    /* volumen: icono (silencio) + barra que se arrastra */
+    {
+        int v = tp_volume();
+        kctl_box(48, cy, 22, 22, KA_MUTE);
+        gfx_icon(v > 0 ? IC_VOLUP : IC_VOLDN, 48, cy, 12, v > 0 ? C_TEXT : C_DIM);
+        if (v == 0) gfx_rect(40, cy - 1, 16, 2, C_WARN);
+        int sx = 62, sw = 52, hov = ui_hover(sx - 4, cy - 9, sw + 8, 18);
+        if (hov && (UI.down & WPAD_BUTTON_A) && !UI.consumed) { kvol_drag = 1; UI.consumed = 1; }
+        if (kvol_drag) {
+            if (!(in_ptr.held & WPAD_BUTTON_A)) kvol_drag = 0;
+            else if (in_ptr.valid) { int nv = (in_ptr.x - sx) * 255 / sw; if (nv < 0) nv = 0; if (nv > 255) nv = 255; kctl_act = KA_VOL; kctl_val = nv; v = nv; }
+        }
+        gfx_rrect(sx, cy - 2, sw, 4, 2, 0x3A3D44, 255);
+        gfx_rrect(sx, cy - 2, v * sw / 255 < 4 ? 4 : v * sw / 255, 4, 2, C_ACCENT, 255);
+        if (hov || kvol_drag) gfx_circle(sx + v * sw / 255, cy, 6, 0xFFFFFF, 255);
+    }
+    int tx = 124;
+    if (media) {
+        dur = tp_duration() > 0 ? tp_duration() : (watching_vod ? cur_vod.duration : cur_clip.duration);
+        pos = kseek_drag ? kdrag_frac * dur : tp_position();
+        if (pos < 0) pos = 0;
+        char a[24], b[24]; fmt_hms((long)pos, a, sizeof a); fmt_hms((long)dur, b, sizeof b);
+        snprintf(tm, sizeof tm, "%s / %s", a, b);
+        frac = dur > 0 ? pos / dur : 0; if (frac > 1) frac = 1;
+        text_bold(&font_bold, tx, y + 3, tm, C_TEXT);
+        tx += gfx_text_w(&font_bold, tm) + 16;
+    } else if (paused || tp_live_delay() >= 2) {
+        /* detras del vivo (solo por la pausa; no hay retroceso): boton para volver */
+        char dl[20]; fmt_neg(tp_live_delay(), dl, sizeof dl);
+        snprintf(tm, sizeof tm, T("Ir al vivo  %s"), dl);
+        int pw = gfx_text_w(&font_small, tm) + 26, hov = ui_hover(tx, cy - 10, pw, 20);
+        gfx_rrect(tx, cy - 10, pw, 20, 10, hov ? C_ACCENT : 0x1A1C20, 255);
+        gfx_rframe(tx, cy - 10, pw, 20, 10, 1, C_ACCENT, 255);
+        gfx_circle(tx + 10, cy, 4, hov ? C_DARK : 0x8A8D93, 255);
+        gfx_text(&font_small, tx + 18, cy - font_small.line_h / 2, tm, hov ? C_DARK : C_TEXT);
+        if (ui_click(tx, cy - 10, pw, 20)) kctl_act = KA_LIVE;
+        tx += pw + 12;
+    } else {
+        long up = live_uptime(pinfo.start);
+        if (up >= 0) fmt_hms(up, tm, sizeof tm); else snprintf(tm, sizeof tm, "%s", T("EN VIVO"));
+        gfx_circle(tx + 5, cy, 5, tp_state() == TP_PLAYING ? C_ACCENT : C_WARN, 255);
+        text_bold(&font_bold, tx + 16, y + 3, tm, C_TEXT);
+        tx += 16 + gfx_text_w(&font_bold, tm) + 16;
+    }
+    if (tp_state() == TP_ERROR) snprintf(st, sizeof(st), T("Se cort\xc3\xb3: %s"), tp_error());
+    else snprintf(st, sizeof(st), T("%s \xc2\xb7 %s \xc2\xb7 %.0f fps"), tp_status(), k_server[0] ? pm_name(k_play_mode) : tp_mode_text(), tp_fps());
+    int right = SCR_W - 12;
+    if (!media && !watch_details) { watch_buttons(right, cy); right -= 190; }   /* con el chat, los botones estan en el panel */
+    if (right - tx > 40) gfx_text_fit(&font_small, tx, y + 5, st, C_DIM, right - tx - 8);
+    /* barra: en clip/VOD se toca o arrastra para ir a ese punto */
+    if (media && dur > 0) {
+        int bx = 12, bwid = SCR_W - 24, hov = ui_hover(0, y + 21, SCR_W, 11);
+        if (hov && (UI.down & WPAD_BUTTON_A) && !UI.consumed) { kseek_drag = 1; UI.consumed = 1; }
+        if (kseek_drag) {
+            if (in_ptr.valid) { kdrag_frac = (in_ptr.x - bx) / (double)bwid; if (kdrag_frac < 0) kdrag_frac = 0; if (kdrag_frac > 1) kdrag_frac = 1; }
+            if (!(in_ptr.held & WPAD_BUTTON_A)) { kseek_drag = 0; kctl_act = KA_SEEK; kctl_val = kdrag_frac * dur; }
+        }
+        double fr = kseek_drag ? kdrag_frac : frac;
+        int th = hov || kseek_drag ? 7 : 5, fx = bx + (int)(bwid * fr);
+        gfx_rrect(bx, y + 26, bwid, th, th / 2, 0x2A2D33, 255);
+        gfx_rrect(bx, y + 26, fx - bx < 6 ? 6 : fx - bx, th, th / 2, C_ACCENT, 255);
+        if (hov || kseek_drag) {
+            gfx_circle(fx, y + 26 + th / 2, 7, 0xFFFFFF, 255);
+            if (kseek_drag || hov) {
+                char t[24]; double at = kseek_drag ? kdrag_frac * dur : (in_ptr.x - bx) / (double)bwid * dur;
+                if (at < 0) at = 0; if (at > dur) at = dur;
+                fmt_hms((long)at, t, sizeof t);
+                int px = kseek_drag ? fx : in_ptr.x, tw = gfx_text_w(&font_small, t) + 10, tx2 = px - tw / 2;
+                if (tx2 < 2) tx2 = 2; if (tx2 + tw > SCR_W - 2) tx2 = SCR_W - 2 - tw;
+                /* r6: la burbuja va arriba de la banda (antes en y+2, encima del texto de estado "Reproduciendo VOD...") */
+                int by = y - 22;
+                gfx_video_mask_rect(tx2, by, tw, 18);   /* sobre el video: que el video no la tape */
+                gfx_rrect(tx2, by, tw, 18, 4, 0x000000, 235); gfx_rframe(tx2, by, tw, 18, 4, 1, C_ACCENT, 255); gfx_text(&font_small, tx2 + 5, by + 1, t, C_TEXT);
+            }
+        }
+    } else {
+        gfx_rrect(12, y + 26, SCR_W - 24, 5, 2, 0x2A2D33, 255);
+        int bw = (int)((SCR_W - 24) * frac); if (bw < 6) bw = 6;
+        gfx_rrect(12, y + 26, bw, 5, 2, media ? C_ACCENT : (paused || tp_live_delay() >= 2 ? 0x5A5D63 : C_ACCENT), 255);
+    }
+    if (media) {
+        const char *hb[] = { "A", T("Mostrar/ocultar"), "B", T("Volver"), "\x01", paused ? T("Reanudar") : T("Pausa"), "1", T("-10 s"), "2", T("+10 s"), "<>", T("Volumen") };
+        static const u32 ac[] = { WPAD_BUTTON_A, WPAD_BUTTON_B, WPAD_BUTTON_UP, WPAD_BUTTON_1, WPAD_BUTTON_2, 0 };
+        band_hints(hb, ac, 6);
+    } else if (watch_details) {
+        const char *hb[] = { "B", T("Canal"), "+", T("Completa"), "\x01", paused ? T("Reanudar") : T("Pausa"), "\x02", T("Vivo"), "1", T("Escribir"), "-", T("Seguir"), "2", T("Suscribir"), "<>", T("Volumen") };
+        static const u32 ac[] = { WPAD_BUTTON_B, WPAD_BUTTON_PLUS, WPAD_BUTTON_UP, WPAD_BUTTON_DOWN, WPAD_BUTTON_1, WPAD_BUTTON_MINUS, WPAD_BUTTON_2, 0 };
+        band_hints(hb, ac, 8);
+    } else {
+        const char *hb[] = { "A", T("Ocultar"), "B", T("Canal"), "\x01", paused ? T("Reanudar") : T("Pausa"), "\x02", T("Vivo"), "+", T("Chat"), "1", T("Escribir"), "-", T("Seguir"), "2", T("Suscribir") };
+        static const u32 ac[] = { WPAD_BUTTON_A, WPAD_BUTTON_B, WPAD_BUTTON_UP, WPAD_BUTTON_DOWN, WPAD_BUTTON_PLUS, WPAD_BUTTON_1, WPAD_BUTTON_MINUS, WPAD_BUTTON_2 };
+        band_hints(hb, ac, 8);
+    }
+    if (k_last_mock && k_server_ok) gfx_text(&font_small, SCR_W - 60, y + 5, T("DEMO"), C_WARN);
+}
 /* Encuesta visible: Arriba/Abajo eligen la opcion y A abre el QR de la
    pagina del canal (el voto se completa en el celu). Sin encuesta, A y
    la cruceta siguen con su funcion normal (OSD, etc.). */
@@ -1214,7 +1984,8 @@ static int poll_handle(u32 *d, const char *slug) {
     if (poll_sel < 0) poll_sel = 0;
     if (*d & WPAD_BUTTON_UP) { if (poll_sel > 0) poll_sel--; *d &= ~WPAD_BUTTON_UP; }
     if (*d & WPAD_BUTTON_DOWN) { if (poll_sel < p.n - 1) poll_sel++; *d &= ~WPAD_BUTTON_DOWN; }
-    if (*d & WPAD_BUTTON_A) {
+    /* smart tv: con el puntero, A vota solo sobre la columna del chat (si no, es un clic en la banda) */
+    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - BAND_H))) {
         char opt[64];
         snprintf(opt, sizeof(opt), "%s", p.choice[poll_sel]);
         *d &= ~WPAD_BUTTON_A;
@@ -1282,66 +2053,69 @@ static int draw_poll_overlay(void) {
 static void draw_chat_panel(void) {
     static tchat_t msgs[24];
     int n = chat_get(msgs, 24), i, k;
+    int bot = SCR_H - BAND_H;
     chat_anim_begin();   /* la lista de emotes animados se arma de nuevo */
-    gfx_rect(CHAT_X, 0, CHAT_W, SCR_H, C_BG2);
-    gfx_rect(CHAT_X, 0, 1, SCR_H, 0x000000);
-    text_bold(&font_small, CHAT_X + 10, 10, T("CHAT DEL DIRECTO"), C_TEXT);
-    gfx_rect(CHAT_X, 34, CHAT_W, 1, C_LINE);
+    /* "superposicion": la miniatura del directo oscurecida detras del chat (el video no pasa por aca) */
+    {
+        const kimg_t *im = thumb_get(pinfo.thumb);
+        int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2;
+        gfx_clip(CHAT_X, 0, CHAT_W, bot);
+        gfx_rect(CHAT_X, 0, CHAT_W, bot, 0x000000);
+        if (im) gfx_blit_scaled(im->px, im->w, im->h, 0, vy, SCR_W, vh);
+        gfx_rect_a(CHAT_X, 0, CHAT_W, bot, 0x000000, 200);
+        gfx_hgrad_a(CHAT_X, 0, 18, bot, 0x000000, 120, 0);
+        gfx_noclip();
+    }
+    gfx_video_mask_rect(CHAT_X, 0, CHAT_W, SCR_H);
+    text_bold(&font_title, SCR_W - 12 - gfx_text_w(&font_title, "KickWii") - 1, 6, "KickWii", C_ACCENT);
     int lim = draw_poll_overlay();
+    if (lim < 40) lim = 40;
     { int real = 0; for (i = 0; i < n; i++) if (!msgs[i].sys) real++;
       if (!real || !chat_connected()) {
         const char *st = chat_status()[0] ? chat_status() : T("Esperando mensajes...");
         char **ln; int nn = ui_wrap(&font_small, st, CHAT_W - 20, &ln);
         int sh = 6 + (nn > 0 ? nn : 1) * 16, i2;
-        gfx_rrect(CHAT_X + 4, lim, CHAT_W - 8, sh, 4, C_PANEL, 240);
+        gfx_rrect(CHAT_X + 4, lim, CHAT_W - 8, sh, 4, C_PANEL, 230);
         gfx_rect(CHAT_X + 4, lim, 3, sh, C_WARN);
-        for (i2 = 0; i2 < nn; i2++) {
-            gfx_text(&font_small, CHAT_X + 12, lim + 3 + i2 * 16, ln[i2], C_TEXT);
-            free(ln[i2]);
-        }
+        for (i2 = 0; i2 < nn; i2++) { gfx_text(&font_small, CHAT_X + 12, lim + 3 + i2 * 16, ln[i2], C_TEXT); free(ln[i2]); }
         free(ln);
         lim += sh + 2;
       }
     }
-    int y = SCR_H - 106;   /* el chat baja hasta los 3 botones que quedan */
+    int y = bot - 44;   /* el chat baja hasta los botones redondos */
     const char *me = auth_ready() ? auth_login() : "";
     char at_me[72]; snprintf(at_me, sizeof(at_me), "@%s", me);
     for (i = n - 1; i >= 0 && y > lim; i--) {
         char buf[260];
         int nl_name = strlen(msgs[i].name);
-        int rich = !msgs[i].sys && msgs[i].ne;   /* emotes como imagenes */
+        int rich = !msgs[i].sys && msgs[i].ne;
         if (msgs[i].sys) snprintf(buf, sizeof(buf), "%s", msgs[i].text);
         else snprintf(buf, sizeof(buf), "%s: %s", msgs[i].name, msgs[i].text);
-        char **ln = NULL; int nl = 0;
-        int hgt;
-        if (rich) hgt = chat_rich(&font_small, CHAT_X + 9, 0, CHAT_W - 18, &msgs[i], msgs[i].color, C_TEXT, 0) + 4;
-        else { nl = ui_wrap(&font_small, buf, CHAT_W - 18, &ln); hgt = nl * 15 + 4; }
+        char **ln = NULL; int nl = 0, hgt;
+        if (rich) hgt = chat_rich(&font_small, CHAT_X + 10, 0, CHAT_W - 20, &msgs[i], msgs[i].color, C_TEXT, 0) + 5;
+        else { nl = ui_wrap(&font_small, buf, CHAT_W - 20, &ln); hgt = nl * 15 + 5; }
         if (y - hgt < lim) { for (k = 0; k < nl; k++) free(ln[k]); free(ln); break; }
         y -= hgt;
-        /* resaltado: mis mensajes (verde) y menciones a mi (ambar) */
         int mine = me[0] && !msgs[i].sys && !strcasecmp(msgs[i].name, me);
         int ment = me[0] && !msgs[i].sys && !mine && strcasestr(msgs[i].text, at_me);
         if (mine || ment) {
-            gfx_rect(CHAT_X + 3, y - 1, CHAT_W - 6, hgt - 1, mine ? 0x173A12 : 0x3A2C0E);
-            gfx_rect(CHAT_X + 3, y - 1, 3, hgt - 1, mine ? C_ACCENT : C_WARN);
+            gfx_rect(CHAT_X + 4, y - 1, CHAT_W - 8, hgt - 1, mine ? 0x173A12 : 0x3A2C0E);
+            gfx_rect(CHAT_X + 4, y - 1, 3, hgt - 1, mine ? C_ACCENT : C_WARN);
         }
-        if (rich) { chat_rich(&font_small, CHAT_X + 9, y, CHAT_W - 18, &msgs[i], msgs[i].color, C_TEXT, 1); continue; }
+        if (rich) { chat_rich(&font_small, CHAT_X + 10, y, CHAT_W - 20, &msgs[i], msgs[i].color, C_TEXT, 1); continue; }
         for (k = 0; k < nl; k++) {
             int yy = y + k * 15;
-            if (msgs[i].sys) gfx_text(&font_small, CHAT_X + 9, yy, ln[k], msgs[i].color ? msgs[i].color : C_FAINT);
+            if (msgs[i].sys) gfx_text(&font_small, CHAT_X + 10, yy, ln[k], msgs[i].color ? msgs[i].color : C_FAINT);
             else if (k == 0 && nl_name && !strncmp(ln[k], msgs[i].name, nl_name)) {
-                /* nombre en su color (negrita) + el resto en blanco */
-                text_bold(&font_small, CHAT_X + 9, yy, msgs[i].name, msgs[i].color);
-                gfx_text(&font_small, CHAT_X + 10 + gfx_text_w(&font_small, msgs[i].name), yy, ln[k] + nl_name, C_TEXT);
-            } else gfx_text(&font_small, CHAT_X + 9, yy, ln[k], C_TEXT);
+                text_bold(&font_small, CHAT_X + 10, yy, msgs[i].name, msgs[i].color);
+                gfx_text(&font_small, CHAT_X + 11 + gfx_text_w(&font_small, msgs[i].name), yy, ln[k] + nl_name, C_TEXT);
+            } else gfx_text(&font_small, CHAT_X + 10, yy, ln[k], C_TEXT);
         }
         for (k = 0; k < nl; k++) free(ln[k]);
         free(ln);
     }
     /* el chat se escribe con 1 / Escribir; no hay herramientas de moderacion */
-    if(ui_button(CHAT_X+8,SCR_H-98,CHAT_W-16,26,social_label(pinfo.slug),IC_HEART,BS_ACCENT,0))watch_social_pressed=1;
-    if(ui_button(CHAT_X+8,SCR_H-66,CHAT_W-16,26,T("Suscribirse"),0,BS_NORMAL,0))watch_social_pressed=2;
-    if(ui_button(CHAT_X+8,SCR_H-34,CHAT_W-16,26,T("Escribir"),IC_CHAT,BS_ACCENT,0))chat_write_pressed=1;
+    watch_buttons(SCR_W - 12, bot - 22);
 }
 static int fs_osd_was = -1,fs_details_was=-1,last_chat_gen=-1;
 static u64 fs_last_osd = 0, fs_last_full = 0;
@@ -1375,103 +2149,68 @@ static void anim_strain_update(void) {
         chat_anim_freeze(0); dlog("chat: emotes animados otra vez");
     }
 }
+/* smart tv: indicador "Cargando / Buscando..." centrado sobre el video (el video no se dibuja debajo) */
+static void draw_wait_pill(int chatm) {
+    const char *st = tp_status();
+    /* ya reproduciendo pero sin el primer cuadro nuevo (p. ej. descartando hasta el punto buscado): no decir "Reproduciendo" */
+    if (tp_state() == TP_PLAYING && !strstr(st, "...")) st = T("Cargando...");
+    int cx = chatm ? CHAT_X / 2 : SCR_W / 2, w = gfx_text_w(&font_bold, st) + 76, h = 52, x = cx - w / 2, y = SCR_H / 2 - h / 2 - 10;
+    if (w < 200) { w = 200; x = cx - w / 2; }
+    gfx_rrect(x, y, w, h, 14, 0x000000, 215);
+    gfx_rframe(x, y, w, h, 14, 1, 0x2A2D33, 255);
+    gfx_video_mask_rect(x, y, w, h);
+    ui_spinner(x + 30, y + h / 2, 13);
+    text_bold(&font_bold, x + 54, y + (h - font_bold.line_h) / 2, st, C_TEXT);
+}
 static int watch_frame(int input) {
     const tv_pic_t *pic = curpic;
-    int wide = gfx_widescreen();
-    if(fs_details_was!=watch_details){fs_details_was=watch_details;fs_last_pic=NULL;fs_last_osd=0;fs_osd_was=-1;input=1;}
-    if(watch_details) {
-
-        int vw=CHAT_X,vh=vw*9/16,has=pic&&tp_has_video();u64 now=gettime();
-        int ms=ticks_to_millisecs(now-fs_last_osd),g=chat_gen()+poll_gen()*7919;
-        int dirty=input||(g!=last_chat_gen&&ms>=250)||ms>=(has?1000:100);
-        if(dirty) {
-            gfx_clear(C_BG);gfx_rect(0,0,vw,vh,0);
-            if(!has) {
-                const kimg_t *im=thumb_get(pinfo.thumb);
-                if(im){gfx_blit_scaled(im->px,im->w,im->h,0,0,vw,vh);gfx_rect_a(0,0,vw,vh,0,150);}
-                gfx_text_fit(&font_small,12,vh/2,tp_state()==TP_ERROR?tp_error():tp_status(),C_TEXT,vw-24);
-            }
-            draw_chat_panel();last_chat_gen=g;
-            avatar(&pinfo,pinfo.avatar,12,vh+10,36,1);
-            gfx_text_fit(&font_bold,60,vh+8,pinfo.name,C_TEXT,CHAT_X-74);
-            gfx_text_fit(&font_small,60,vh+30,pinfo.title,C_DIM,CHAT_X-74);
-            char st[180];snprintf(st,sizeof(st),T("%s / %.0f fps / vol %d%%"),tp_status(),tp_fps(),tp_volume()*100/255);
-            if(!wide)gfx_text_fit(&font_small,12,vh+62,st,C_DIM,CHAT_X-24);
-            /* sin botones extra en la columna del video (ya estan en el chat).
-               Se recupera el espacio de las recomendaciones; el hint corto queda entero. */
-            {
-                /* misma tira de videos recientes que TwichWii (hasta 4 miniaturas) */
-                const int status_y = vh + 62, status_bot = status_y + font_small.line_h, STATUS_GAP = 6;
-                int compact = vh > 280, sy = compact ? status_bot + STATUS_GAP : vh + 112, sh = compact ? 32 : 54, k;
-                int title_h = compact ? 0 : (font_small.line_h + 2);
-                int legend_y = SCR_H - 20;
-                if (sy + sh + title_h > legend_y - 4) {
-                    sh = legend_y - 4 - title_h - sy;
-                    if (sh < 20) sh = 20;
-                }
-                if (!compact) gfx_text(&font_small, 12, vh + 88, T("Videos recientes"), C_DIM);
-                { int nv = vods.n < 4 ? vods.n : 4;
-                  for (k = 0; k < nv; k++) {
-                    int x = 12 + k * 108; const kimg_t *im = thumb_get(vods.v[k].thumb);
-                    if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, sy, 100, sh, 3);
-                    else gfx_rect(x, sy, 100, sh, C_PANEL);
-                    if (!vods.v[k].playable) gfx_rect_a(x, sy, 100, sh, 0x000000, 150);
-                    if (!compact && sy + sh + title_h <= legend_y) gfx_text_fit(&font_small, x, sy + sh + 3, vods.v[k].title, vods.v[k].playable ? C_DIM : C_FAINT, 102);
-                  }
-                }
-                gfx_text_fit(&font_small, 12, SCR_H - 16,
-                    T("B:canal  +/-:vol  +:full  1:escribir  -:seguir  2:suscribir"),
-                    C_FAINT, CHAT_X - 24);
-            }
-            gfx_ui_cache_rows(0,SCR_H);fs_last_osd=now;
-        }
-        /* emotes animados: sólo sus filas, sin redibujar el panel (<=12,5 cuadros/s) */
-        anim_strain_update();   /* v1.3 */
-        int anim=!dirty&&chat_anim_tick()>0;
-        int newpic=has&&(pic!=fs_last_pic||pic->pts!=fs_last_pts);
-        if(!newpic&&!dirty&&!anim)return 0;
-        if(has){fs_last_pic=pic;fs_last_pts=pic->pts;}
-        memset(rowsrc,1,sizeof(rowsrc));gfx_composite(has?pic:NULL,0,0,vw,vh,rowsrc);return 1;
-    }
-    int vw = SCR_W, vh = wide ? SCR_H : 360, vy = (SCR_H - vh) / 2;
-    chat_anim_reset();   /* chat oculto: nada que animar */
-    int osd = ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING;
+    int has = pic && tp_has_video();
+    int wait = has && tp_waiting();
+    static int wait_was = 0;
+    if (wait != wait_was) { wait_was = wait; input = 1; dlog("player: indicador de carga %s", wait ? "visible" : "oculto (primer cuadro nuevo)"); }
+    if (fs_details_was != watch_details) { fs_details_was = watch_details; fs_last_pic = NULL; fs_last_osd = 0; fs_osd_was = -1; input = 1; }
+    int chatm = watch_details && !watching_media();
+    int osd = chatm || ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();   /* en pausa los controles quedan a la vista */
     u64 now = gettime();
-    if (!pic || !tp_has_video()) {
-        if (!input && ticks_to_millisecs(now - fs_last_full) < 33) return 0;
-        fs_last_full = now;
+    int ms = ticks_to_millisecs(now - fs_last_osd), g = chat_gen() + poll_gen() * 7919;
+    int dirty;
+    if (!has) dirty = input || ms >= 33 || osd != fs_osd_was;
+    else if (chatm) dirty = input || osd != fs_osd_was || (g != last_chat_gen && ms >= 250) || ms >= 1000;
+    else dirty = input || osd != fs_osd_was || (osd && ms >= 250);
+    if (wait && ms >= 80) dirty = 1;   /* el spinner gira */
+    if (dirty) {
         gfx_clear(0x000000);
-        const kimg_t *th = thumb_get(pinfo.thumb);
-        if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, 60, SCR_W, 360); gfx_rect_a(0, 60, SCR_W, 360, 0, 150); }
-        if (tp_state() == TP_PLAYING && !tp_has_video()) {
-            gfx_text_c(&font_bold, SCR_W / 2, 230, T("Solo audio"), C_DIM);
-            draw_vu(SCR_W / 2 - 120, 260, 240, 14);
-        } else if (tp_state() != TP_ERROR) {
-            ui_spinner(SCR_W / 2, 230, 18);
-            gfx_text_c(&font_small, SCR_W / 2, 262, tp_status(), C_DIM);
+        gfx_video_mask_clear();
+        if (!has) {
+            const kimg_t *th = thumb_get(pinfo.thumb);
+            int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2, cx = chatm ? CHAT_X / 2 : SCR_W / 2;
+            if (th) { gfx_blit_scaled(th->px, th->w, th->h, 0, vy, SCR_W, vh); gfx_rect_a(0, vy, SCR_W, vh, 0, 150); }
+            if (tp_state() == TP_PLAYING && !tp_has_video() && !tp_waiting()) { gfx_text_c(&font_bold, cx, 230, T("Solo audio"), C_DIM); draw_vu(cx - 120, 260, 240, 14); }
+            else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
+                else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, cx, 230, 30, C_DIM); text_bold(&font_bold, cx - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
+                else draw_wait_pill(chatm); }   /* smart tv: indicador bien visible aunque no haya miniatura */
+            else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
-        draw_osd();
+        if (osd) { if (chatm) draw_info_strip(); else draw_info_card(); }
+        if (chatm) { draw_chat_panel(); last_chat_gen = g; }
+        if (osd) draw_band();
+        if (wait) draw_wait_pill(chatm);
+        ui_draw_toast(SCR_H);
         gfx_ui_cache_rows(0, SCR_H);
-        gfx_composite(NULL, 0, 0, 0, 0, NULL);
-        fs_osd_was = -1;
-        return 1;
+        fs_last_osd = now;
     }
-    int osd_dirty = 0;
-    if (osd && (osd != fs_osd_was || input || ticks_to_millisecs(now - fs_last_osd) >= 250)) {
-        gfx_rect(0, 0, SCR_W, OSD_TOP, 0); gfx_rect(0, OSD_BOT, SCR_W, SCR_H - OSD_BOT, 0);
-        draw_osd();
-        gfx_ui_cache_rows(0, OSD_TOP);
-        gfx_ui_cache_rows(OSD_BOT, SCR_H);
-        fs_last_osd = now; osd_dirty = 1;
-    }
-    if (osd != fs_osd_was) osd_dirty = 1;
     fs_osd_was = osd;
-    int newpic = pic != fs_last_pic || pic->pts != fs_last_pts;
-    if (!newpic && !osd_dirty) return 0;
-    fs_last_pic = pic; fs_last_pts = pic->pts;
-    memset(rowsrc, 0, sizeof(rowsrc));
-    if (osd) { memset(rowsrc, 2, OSD_TOP); memset(rowsrc + OSD_BOT, 2, SCR_H - OSD_BOT); }   /* v1.2: 2 tambien en 4:3 (con 1 la barra quedaba en negro) */
-    gfx_composite(pic, 0, vy, vw, vh, rowsrc);
+    int anim = 0;
+    if (chatm) { anim_strain_update(); anim = !dirty && chat_anim_tick() > 0; }
+    else chat_anim_reset();
+    int newpic = has && (pic != fs_last_pic || pic->pts != fs_last_pts);
+    if (!newpic && !dirty && !anim) return 0;
+    if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
+    if (!has) { memset(rowsrc, 2, sizeof(rowsrc)); gfx_composite(NULL, 0, 0, 0, 0, rowsrc); return 1; }
+    if (osd) { memset(rowsrc, 1, SCR_H - BAND_H); memset(rowsrc + SCR_H - BAND_H, 2, BAND_H); }
+    else if (wait) memset(rowsrc, 1, sizeof(rowsrc));   /* lienzo (con el indicador enmascarado) + video */
+    else { memset(rowsrc, 0, sizeof(rowsrc)); gfx_video_mask_clear(); }
+    gfx_composite(pic, 0, 0, SCR_W, SCR_H, rowsrc);
     return 1;
 }
 
@@ -1756,7 +2495,90 @@ chat_test_stuck();
 }
 #endif
 
+#ifdef KTV_DEMO
+/* solo capturas de prueba en Dolphin (el puntero del mouse no es fiable alli): guion.txt en la SD con
+   lineas "<segundos desde el arranque> <orden> [args]": ptr X Y | noptr | btn A|B|UP|DOWN|LEFT|RIGHT|1|2|PLUS|MINUS
+   | press / release (A sostenido, para arrastrar) | canal SLUG | vivo (primer directo de Inicio) | vod K | clip K */
+static struct { float t; char cmd[12]; char a[48]; int x, y; } dg[64];
+static int ndg = 0, idg = 0; static u64 dg_t0 = 0;
+static u32 demo_hold = 0;
+static void demo_load(void) {
+    FILE *f = fopen("sd:/apps/KickWii/guion.txt", "rb"); char l[128];
+    dg_t0 = gettime();
+    if (!f) return;
+    while (ndg < 64 && fgets(l, sizeof(l), f)) {
+        dg[ndg].a[0] = 0; dg[ndg].x = dg[ndg].y = 0;
+        int n = sscanf(l, "%f %11s %47s %d", &dg[ndg].t, dg[ndg].cmd, dg[ndg].a, &dg[ndg].y);
+        if (n >= 2) { dg[ndg].x = atoi(dg[ndg].a); ndg++; }
+    }
+    fclose(f); dlog("guion: %d ordenes", ndg);
+}
+static u32 demo_tick(void) {
+    u32 b = 0; double now = ticks_to_millisecs(gettime() - dg_t0) / 1000.0;
+    while (idg < ndg && dg[idg].t <= now) {
+        const char *c = dg[idg].cmd, *a = dg[idg].a;
+        dlog("guion %.1f: %s %s %d", now, c, a, dg[idg].y);
+        if (!strcmp(c, "ptr")) in_set_ptr(dg[idg].x, dg[idg].y, 1);
+        else if (!strcmp(c, "noptr")) in_hide_ptr();
+        else if (!strcmp(c, "sinir")) { extern u64 demo_noir_until; demo_noir_until = gettime() + secs_to_ticks(dg[idg].x > 0 ? dg[idg].x : 5); }
+        else if (!strcmp(c, "press")) { demo_hold = WPAD_BUTTON_A; b |= WPAD_BUTTON_A; }
+        else if (!strcmp(c, "release")) demo_hold = 0;
+        else if (!strcmp(c, "btn")) b |= !strcmp(a, "A") ? WPAD_BUTTON_A : !strcmp(a, "B") ? WPAD_BUTTON_B : !strcmp(a, "UP") ? WPAD_BUTTON_UP :
+            !strcmp(a, "DOWN") ? WPAD_BUTTON_DOWN : !strcmp(a, "LEFT") ? WPAD_BUTTON_LEFT : !strcmp(a, "RIGHT") ? WPAD_BUTTON_RIGHT :
+            !strcmp(a, "1") ? WPAD_BUTTON_1 : !strcmp(a, "2") ? WPAD_BUTTON_2 : !strcmp(a, "PLUS") ? WPAD_BUTTON_PLUS : !strcmp(a, "MINUS") ? WPAD_BUTTON_MINUS : 0;
+        else if (!strcmp(c, "canal")) { open_channel(NULL, a); if (chan.live > 0) start_watch(); }
+        else if (!strcmp(c, "vivo")) { int k = atoi(a); if (k >= 0 && k < live.n) { kstream_t r = live.v[k]; open_channel(&r, r.slug); if (chan.live > 0) start_watch(); } }
+        else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < vods.n) start_vod(k); else dlog("guion: sin VOD %d (n=%d)", k, vods.n); }
+        else if (!strcmp(c, "inicio")) { screen = SCR_HOME; home_row = home_srow = 0; nav_focus = -1; }
+        else if (!strcmp(c, "buscar")) {
+            char err[220] = ""; snprintf(search_q, sizeof(search_q), "%s", a);
+            klist_clear(&results); rsel = 0; rscroll = 0;
+            int r = kw_search(search_q, &results, err, sizeof(err));
+            snprintf(search_err, sizeof(search_err), "%s", r < 0 ? err : "");
+            screen = SCR_SEARCH; dlog("guion: buscar '%s' r=%d n=%d", search_q, r, results.n);
+        }
+        else if (!strcmp(c, "clip")) { int k = atoi(a); load_clips(1); if (k >= 0 && k < clips.n) start_clip(k); else dlog("guion: sin clip %d (n=%d)", k, clips.n); }
+        idg++;
+    }
+    if (demo_hold) in_ptr.held |= demo_hold;
+    return b;
+}
+#endif
 /* ---------------------------------------------------------------- principal */
+/* abre una categoria del Inicio (la tira o la fila de categorias) como la de Explorar; sin id, filtra la fila */
+static void open_home_category(int ci) {   /* ci: indice en cats[] */
+    unsigned long id = catsid[ci] ? catsid[ci] : cat_id_by_name(cats[ci]);
+    if (!id) { cat_sel = ci + 1; hcat = ci + 1; sel = 0; hsc_t[0] = 0; home_row = home_srow = 0; rebuild_filter(); return; }
+    kc_category c; memset(&c, 0, sizeof c);
+    c.id = id; snprintf(c.name, sizeof c.name, "%s", cats[ci]); snprintf(c.art, sizeof c.art, "%s", catsart[ci]);
+    active_category = c; cat_sel = sel = scroll = scroll_t = 0; screen = SCR_LIVE; load_live(1);
+}
+static void load_strip(int k) {
+    char err[220] = "", after[256] = ""; int more = 0, r;
+    snprintf(hstrip_name[k], sizeof hstrip_name[k], "%s", cats[k]);
+    klist_clear(&hstrip[k]);
+    unsigned long id = catsid[k] ? catsid[k] : cat_id_by_name(cats[k]);
+    hstrip_id[k] = id;
+    if (!id) { hstrip_state[k] = 0; hstrip_next[k] = gettime() + secs_to_ticks(3); return; }   /* el catalogo todavia no llego: reintentar */
+    ui_backdrop_suspend(1);
+    sui_busy("KickWii", T("Cargando categor\xc3\xad" "a..."));
+    BUSY(r = kw_category_live(id, after, sizeof after, &hstrip[k], &more, err, sizeof err));
+    sui_busy_end();
+    ui_backdrop_suspend(0);
+    if (r < 0) { hstrip_state[k] = -1; hstrip_next[k] = 0; klist_clear(&hstrip[k]); LOG("tira %s: %s", cats[k], err); return; }
+    {   /* sin los ocultos por el filtro; solo STRIP_N */
+        klist_t *L = &hstrip[k]; int i, o = 0;
+        for (i = 0; i < L->n; i++) {
+            if (hidden_by_filter(&L->v[i])) continue;
+            if (o != i) L->v[o] = L->v[i];
+            snprintf(L->v[o].catart, sizeof L->v[o].catart, "%s", catsart[k]);
+            o++;
+        }
+        L->n = o < STRIP_N ? o : STRIP_N;
+    }
+    hstrip_state[k] = 1; hstrip_sel[k] = 0; hsc[2 + k] = hsc_t[2 + k] = 0;
+    LOG("tira %s (id %lu): %d directos", cats[k], id, hstrip[k].n);
+}
 static int last_px = -1, last_py = -1, last_pv = 0, last_screen = -1;
 static u64 last_full = 0;
 
@@ -1775,6 +2597,7 @@ int main(int argc, char **argv) {
     dlog_init(fat_ok);
     guard_init();   /* vigilante del hilo principal (HOME de emergencia, log, corta sockets) */
     dlog("KickWii " TV_VERSION " | IOS %d | pantalla %s | SD %s", IOS_GetVersion(), gfx_widescreen() ? "16:9" : "4:3", fat_ok ? "ok" : "no");
+    hw_log_info(dlog);
     {
         extern unsigned char __bss_end[];
         u32 a1 = (u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo();
@@ -1798,7 +2621,13 @@ int main(int argc, char **argv) {
 #ifdef KBD_BENCH
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
-    if (!net) ui_toast(T("La red no est\xc3\xa1 lista; toc\xc3\xa1 Actualizar para reintentar."));
+    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
+                   * r7: se arma ANTES de cargar la lista, asi aparece apenas se rinde la intro (20 s) y sin el toast de error */
+        net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
+                                             : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
+        ui_notice(net_notice); dlog("red: sin conexion, aviso fijo en pantalla");
+        sh_net_hold(1); load_live(1); sh_net_hold(0);   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
+    }
     else {
         check_server();
         if(auth_due())auth_ensure();
@@ -1807,7 +2636,11 @@ int main(int argc, char **argv) {
 #ifdef POLL_DEMO
     { char oc[48]; if (net && sh_cfg_read("abrir-canal.txt", oc, sizeof(oc)) && oc[0]) open_channel(NULL, oc); }   /* solo capturas de prueba */
 #endif
+#ifdef KTV_DEMO
+    if (net) demo_load();
+#endif
     while (SYS_MainLoop() && !quit) {
+        { static int nn = 0; if (net_notice && ++nn >= 30) { nn = 0; net_notice_update(); } }   /* la red puede aparecer sola (hilo de la intro) */
         guard_where("loop: log");
         dlog_flush(0);
         /* la revision periodica de la sesion (cada ~58 min o al vencer el token) ya no corre
@@ -1818,6 +2651,9 @@ int main(int argc, char **argv) {
         guard_where("loop: botones");
 
         u32 d = in_poll();
+#ifdef KTV_DEMO
+        d |= demo_tick();
+#endif
         int k;
         while ((k = in_key()) != 0) {
             if (k == 13) d |= WPAD_BUTTON_A;
@@ -1829,7 +2665,8 @@ int main(int argc, char **argv) {
         int plus_go = in_plus_edge(d);
         int minus_go = in_minus_edge(d);
         ui_begin(d);
-        h_act = HA_NONE; s_act = 0; c_act = 0; b_act=0;rec_pick=-1;sb_pick = NULL; cl_act = 0; vod_act = 0;
+        h_act = HA_NONE; s_act = 0; c_act = 0; b_act=0;rec_pick=-1; cl_act = 0; vod_act = 0; fol_act = 0;
+        if (in_ptr.valid && !in_ptr.virt) nav_focus = -1;
 
         if (screen == SCR_WATCH) {
 #ifdef AUTOTEST
@@ -1838,7 +2675,13 @@ int main(int argc, char **argv) {
             ui_set_backdrop(NULL);
             thumbs_pause(1);
 
-            int osd_vis = ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING;
+            int osd_vis = ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();
+            u32 med12 = d & (WPAD_BUTTON_1 | WPAD_BUTTON_2);   /* clip/VOD: 1/2 = -10 s / +10 s */
+            static int wpx = -1, wpy = -1, wpv = 0;
+            int wmoved = in_ptr.valid && (abs(in_ptr.x - wpx) + abs(in_ptr.y - wpy) >= 3 || !wpv);
+            wpx = in_ptr.x; wpy = in_ptr.y; wpv = in_ptr.valid;
+            if (wmoved) osd_t = gettime();   /* mover el puntero muestra los controles */
+            if (kseek_drag || kvol_drag) osd_t = gettime();   /* arrastrando: que la banda no se oculte */
             if (watching_media()) {
                 if (plus_go) {
                     ui_toast(watching_vod ? T("Los VODs no tienen chat.") : T("Los clips no tienen chat."));
@@ -1877,9 +2720,49 @@ int main(int argc, char **argv) {
             guard_where("watch: tp_picture");
             curpic = tp_picture();
             guard_where("watch: dibujo");
-            int wrote = watch_frame(d != 0);
+            int wrote = watch_frame(d != 0 || wmoved || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A));
             guard_where("watch: acciones");
             if(watching_media()){watch_social_pressed=0;chat_write_pressed=0;}
+            {   /* smart tv: controles de la banda (puntero) y atajos nuevos: Arriba pausa/reanuda,
+                   Abajo vuelve al vivo, en clip/VOD 1/2 = -10 s/+10 s */
+                int ca = kctl_act, media = watching_media(); double cv = kctl_val; u32 cb = kctl_btn;
+                kctl_act = 0; kctl_btn = 0;
+                if (ca == KA_BTN && media && (cb & (WPAD_BUTTON_1 | WPAD_BUTTON_2))) { ca = KA_SEEK; cv = tp_position() + ((cb & WPAD_BUTTON_2) ? 10 : -10); }
+                if (!ca && (d & WPAD_BUTTON_UP)) ca = KA_PAUSE;
+                else if (!ca && (d & WPAD_BUTTON_DOWN)) ca = KA_LIVE;
+                else if (!ca && media && med12) { ca = KA_SEEK; cv = tp_position() + ((med12 & WPAD_BUTTON_2) ? 10 : -10); }
+                if (ca && ca != KA_OSD) osd_t = gettime();
+                if (ca == KA_PAUSE) { if (media && tp_state() == TP_ENDED) tp_seek(0); else tp_pause(!tp_paused()); }
+                else if (ca == KA_MUTE) { int v = tp_volume(); if (v > 0) { kvol_before = v; tp_set_volume(0); } else tp_set_volume(kvol_before > 0 ? kvol_before : 160); }
+                else if (ca == KA_VOL) tp_set_volume((int)cv);
+                else if (ca == KA_LIVE) {
+                    if (media) ;
+                    else if (tp_paused() || tp_live_delay() >= 2) tp_go_live();
+                    else ui_toast(T("Ya est\xc3\xa1s en vivo."));
+                }
+                else if (ca == KA_SEEK) { if (media) tp_seek(cv); }
+                else if (ca == KA_OSD) osd_t = osd_vis ? 0 : gettime();
+                else if (ca == KA_LAYOUT) {
+                    if (media) ui_toast(watching_vod ? T("Los VODs no tienen chat.") : T("Los clips no tienen chat."));
+                    else { watch_details = !watch_details; layout_grace = gettime();
+                        if (watch_details && !watch_chat_started) { watch_chat_started = 1; chat_start(&pinfo); } }
+                }
+                else if (ca == KA_BTN) { if (cb == WPAD_BUTTON_MINUS) { if (!media) minus_go = 1; } else d |= cb; }
+                else if (ca == KA_QUAL) {
+                    if (media) ui_toast(T("Los clips y VODs se ven en 360p."));
+                    else if (k_server[0]) ui_toast(T("Con servidor companion la calidad se elige en Ajustes > Modo de video."));
+                    else {
+                        char *it[3] = { (char *)T("Autom\xc3\xa1tica (hasta 360p)"), (char *)T("160p (liviana)"), (char *)T("Solo audio") };
+                        int ch = tp_quality();
+                        u32 r = sui_list(T("Calidad del video"), T("A: aplicar   B: volver"), it, 3, &ch);
+                        if (r == WPAD_BUTTON_HOME) { quit = 1; break; }
+                        if (r == WPAD_BUTTON_A && ch != tp_quality()) tp_set_quality(ch);
+                        thumbs_pause(1); fs_details_was = fs_osd_was = -1; fs_last_pic = NULL; osd_t = gettime(); curpic = NULL;
+                        continue;
+                    }
+                }
+                if (ca) UI.consumed = 1;
+            }
             if (vod_act == 1 && !watching_media()) { start_vod(vod_arg); continue; }
             if(watch_social_pressed||(minus_go||(d&WPAD_BUTTON_2))){int sub=watch_social_pressed?watch_social_pressed==2:!!(d&WPAD_BUTTON_2);watch_social_pressed=0;chat_stop();social_screen(pinfo.slug,sub);if(watch_chat_started)chat_start(&pinfo);thumbs_pause(1);fs_details_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}
             
@@ -1890,7 +2773,7 @@ int main(int argc, char **argv) {
             if (d & WPAD_BUTTON_LEFT) { tp_set_volume(tp_volume() - 24); osd_t = gettime(); }
             if (d & WPAD_BUTTON_RIGHT) { tp_set_volume(tp_volume() + 24); osd_t = gettime(); }
             /* vis se calcula arriba, antes de tocar osd_t: si no, A nunca vuelve a mostrar el OSD */
-            if (d & WPAD_BUTTON_A) osd_t = osd_vis ? 0 : gettime();
+            if ((d & WPAD_BUTTON_A) && !UI.consumed) osd_t = osd_vis ? 0 : gettime();
             else if (d) osd_t = gettime();
             continue;
         }
@@ -1899,15 +2782,25 @@ int main(int argc, char **argv) {
         u64 now = gettime();
         int moved = abs(in_ptr.x - last_px) + abs(in_ptr.y - last_py) >= 2 || in_ptr.valid != last_pv;
         int ms = ticks_to_millisecs(now - last_full);
-        int dirty = d || moved || scroll != scroll_t || screen != last_screen || ms >= 250;
+        int dirty = d || moved || scroll != scroll_t || screen != last_screen || ms >= 250 || home_anim || plus_go || minus_go;
         if (!dirty) { VIDEO_WaitVSync(); continue; }
         thumbs_frame();
+        {   /* smart tv: al cambiar de pantalla o de destacado se sueltan las miniaturas que ya no se ven */
+            static int trim_sig = -1; int sg = screen * 65536 + (screen == SCR_HOME ? sel * 8 + home_srow : 0);
+            if (sg != trim_sig) { trim_sig = sg; thumbs_trim(3u << 20); }
+        }
+        if (screen == SCR_FOLLOW && screen != last_screen && (!fol_loaded || follow_changed())) load_follows();
         if (screen == SCR_HOME) { ui_set_backdrop(draw_home); draw_home(); }
+        else if (screen == SCR_LIVE) { ui_set_backdrop(draw_live); draw_live(); }
+        else if (screen == SCR_FOLLOW) { ui_set_backdrop(draw_follow); draw_follow(); }
         else if (screen == SCR_SEARCH) { ui_set_backdrop(draw_search); draw_search(); }
         else if(screen==SCR_BROWSE){ui_set_backdrop(draw_browse);draw_browse();}
         else if(screen==SCR_CLIPS){ui_set_backdrop(draw_clips);draw_clips();}
         else if(screen==SCR_VODS){ui_set_backdrop(draw_vods);draw_vods();}
         else { ui_set_backdrop(draw_channel); draw_channel(); }
+#ifdef KTV_DEMO
+        { static int ls = -1; if (screen != ls) { dlog("DBG pantalla %d -> %d srow=%d hv=%d", ls, screen, home_srow, hv); ls = screen; } }
+#endif
         ui_present();
         last_full = now; last_px = in_ptr.x; last_py = in_ptr.y; last_pv = in_ptr.valid; last_screen = screen;
         if (UI.consumed) d &= ~WPAD_BUTTON_A;
@@ -1920,17 +2813,72 @@ int main(int argc, char **argv) {
         if(b_act>=100)tb=b_act-100;
         if(cl_act>=100)tb=cl_act-100;
         if(vod_act>=100)tb=vod_act-100;
+        if(fol_act>=100)tb=fol_act-100;
+        if (nav_focus >= 0) {   /* smart tv: barra flotante (Arriba desde la primera fila) */
+            if (nav_tab() < 0) nav_focus = -1;
+            else {
+                if (d & WPAD_BUTTON_LEFT) nav_focus = nav_focus > 0 ? nav_focus - 1 : 0;
+                if (d & WPAD_BUTTON_RIGHT) nav_focus = nav_focus < NV_N - 1 ? nav_focus + 1 : nav_focus;
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) { tb = nav_tb[nav_focus]; nav_focus = -1; }
+                else if (d & (WPAD_BUTTON_DOWN | WPAD_BUTTON_B)) nav_focus = -1;
+                d &= ~(WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_A | WPAD_BUTTON_B);
+            }
+        }
         if(tb==TB_BROWSE || (plus_go&&screen!=SCR_CLIPS&&screen!=SCR_VODS)){browse_enter();continue;}
         if(rec_pick>=0){kstream_t r=live.v[rec_pick];open_channel(&r,r.slug);continue;}
-        if (tb == TB_HOME) { screen = SCR_HOME; if(active_category.id){memset(&active_category,0,sizeof(active_category));load_live(1);} continue; }
+        if (tb == TB_HOME) { screen = SCR_HOME; home_row = home_srow = 0; if(active_category.id){memset(&active_category,0,sizeof(active_category));load_live(1);} continue; }
+        if (tb == TB_LIVE) { screen = SCR_LIVE; if(active_category.id){memset(&active_category,0,sizeof(active_category));load_live(1);} continue; }
+        if (tb == TB_FOLLOW) { screen = SCR_FOLLOW; continue; }
         if (tb == TB_SEARCH || ((d & WPAD_BUTTON_1)&&screen!=SCR_BROWSE)) { do_search(); continue; }
         if (tb == TB_SETTINGS) { settings(); continue; }
         if (tb == TB_ACCOUNT) { chat_stop(); if (auth_has_session()) account_screen(); else { auth_screen(); if (auth_ready()) account_screen(); } thumbs_pause(0); continue; }
-        if (sb_pick) { char sl[48]; snprintf(sl, sizeof(sl), "%s", sb_pick); int i; const kstream_t *f = NULL;
-            for (i = 0; i < live.n; i++) if (!strcmp(live.v[i].slug, sl)) f = &live.v[i];
-            open_channel(f, sl); continue; }
 
         if (screen == SCR_HOME) {
+            int ncards = nflt + (live_more ? 1 : 0), ncat = active_category.id ? 0 : ncats + 1;
+            switch (h_act) {
+            case HA_OPEN: { const kstream_t *card = filtered_stream(h_arg); sel = h_arg; if (card) open_channel(card, card->slug); continue; }
+            case HA_MORE: load_live(0); continue;
+            case HA_LANG: next_language(); load_live(1); continue;
+            case HA_REFRESH: load_live(1); continue;
+            case HA_CAT: if (h_arg == 0) { cat_sel = 0; hcat = 0; sel = 0; hsc_t[0] = 0; rebuild_filter(); } else open_home_category(h_arg - 1); continue;
+            case HA_SETTINGS: settings(); continue;
+            case HA_STRIP: { int k = h_arg / 100, i = h_arg % 100; if (k < NSTRIP && i < hstrip[k].n) { kstream_t r = hstrip[k].v[i]; hstrip_sel[k] = i; open_channel(&r, r.slug); } continue; }
+            case HA_STRIPALL: if (h_arg < home_nstrips()) open_home_category(h_arg); continue;
+            }
+#ifdef KTV_DEMO
+            { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x ayuda_x0=%d", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d, ui_hint_x0); lr = home_row; lh = h_act; } }
+#endif
+            if (strip_want >= 0) { int k = strip_want; strip_want = -1; if (k < home_nstrips()) load_strip(k); continue; }
+            if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { if (in_ptr.virt) in_ptr.valid = 0; }
+            if (!home_row_ok(home_row)) home_row = 0;
+            if (d & WPAD_BUTTON_UP) { if (home_row > 0) home_row = home_row_step(home_row, -1); else nav_focus = NV_HOME; }
+            else if (d & WPAD_BUTTON_DOWN) home_row = home_row_step(home_row, 1);
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) home_srow = home_row;
+            if (home_row >= 2) {
+                int k = home_row - 2, items = (hstrip_state[k] > 0 ? hstrip[k].n : 0) + 1;
+                if (hstrip_sel[k] >= items) hstrip_sel[k] = items - 1;
+                if (d & WPAD_BUTTON_LEFT)  hstrip_sel[k] = hstrip_sel[k] > 0 ? hstrip_sel[k] - 1 : 0;
+                if (d & WPAD_BUTTON_RIGHT) hstrip_sel[k] = hstrip_sel[k] < items - 1 ? hstrip_sel[k] + 1 : hstrip_sel[k];
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) {
+                    if (hstrip_state[k] > 0 && hstrip_sel[k] < hstrip[k].n) { kstream_t r = hstrip[k].v[hstrip_sel[k]]; open_channel(&r, r.slug); continue; }
+                    open_home_category(k); continue;
+                }
+            } else if (home_row == 0 && ncards) {
+                if (d & WPAD_BUTTON_LEFT)  sel = sel > 0 ? sel - 1 : 0;
+                if (d & WPAD_BUTTON_RIGHT) sel = sel < ncards - 1 ? sel + 1 : sel;
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) {
+                    if (sel < nflt) { const kstream_t *card = filtered_stream(sel); if (card) open_channel(card, card->slug); continue; }
+                    load_live(0); continue;
+                }
+            } else if (home_row == 1) {
+                if (d & WPAD_BUTTON_LEFT)  hcat = hcat > 0 ? hcat - 1 : 0;
+                if (d & WPAD_BUTTON_RIGHT) hcat = hcat < ncat - 1 ? hcat + 1 : hcat;
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid) { if (hcat == 0) { cat_sel = 0; sel = 0; hsc_t[0] = 0; rebuild_filter(); } else open_home_category(hcat - 1); continue; }
+            }
+            if (d & WPAD_BUTTON_2) load_live(1);
+            if (minus_go) { next_language(); load_live(1); }
+            if (d & WPAD_BUTTON_B) settings();
+        } else if (screen == SCR_LIVE) {
             int ncards = nflt + (live_more ? 1 : 0);
             switch (h_act) {
             case HA_OPEN: { const kstream_t *card = filtered_stream(h_arg); sel = h_arg; if (card) open_channel(card, card->slug); continue; }
@@ -1938,7 +2886,9 @@ int main(int argc, char **argv) {
             case HA_LANG: next_language(); load_live(1); continue;
             case HA_REFRESH: load_live(1); continue;
             case HA_CAT: cat_sel = h_arg; sel = 0; scroll_t = 0; rebuild_filter(); continue;
+            case HA_SETTINGS: settings(); continue;
             }
+            if ((d & WPAD_BUTTON_UP) && (sel < COLS || !ncards)) { nav_focus = NV_LIVE; d &= ~WPAD_BUTTON_UP; if (in_ptr.virt) in_ptr.valid = 0; }
             if (ncards) {
                 int os = sel;
                 if (d & WPAD_BUTTON_LEFT)  sel = sel > 0 ? sel - 1 : 0;
@@ -1955,23 +2905,62 @@ int main(int argc, char **argv) {
             if (minus_go) { next_language(); load_live(1); }
             if (d & WPAD_BUTTON_B) settings();
         } else if(screen==SCR_BROWSE) {
+            if((d&WPAD_BUTTON_UP)&&bsel<BCOLS){nav_focus=NV_CATS;d&=~WPAD_BUTTON_UP;if(in_ptr.virt)in_ptr.valid=0;}
             browse_move(d);
+            if(b_act==5){screen=SCR_HOME;continue;}
             if(b_act==1 || ((d&WPAD_BUTTON_A)&&!in_ptr.valid&&browse_n)){browse_open();continue;}
             if(b_act==2 || (d&WPAD_BUTTON_1)){browse_search();continue;}
             if(b_act==3 || minus_go){browse_groups_dialog();continue;}
             if(b_act==4 || (d&WPAD_BUTTON_2)){kc_stop();browse_gen=-1;bsel=browse_top=0;browse_enter();continue;}
             if(d&WPAD_BUTTON_B)screen=SCR_HOME;
         } else if (screen == SCR_SEARCH) {
-            int extra = valid_slug(search_q) ? 1 : 0, n = results.n + extra;
-            if (d & WPAD_BUTTON_UP) { if (rsel > 0) rsel--; if (in_ptr.virt) in_ptr.valid = 0; }
-            if (d & WPAD_BUTTON_DOWN) { if (rsel < n - 1) rsel++; if (in_ptr.virt) in_ptr.valid = 0; }
-            if (!s_act && (d & WPAD_BUTTON_A) && !in_ptr.valid && n) { s_act = 1; s_arg = rsel; }
+            int extra = search_extra(), n = results.n + extra, tot;
+            search_rows(); tot = n + nsrow;
+            if ((d & WPAD_BUTTON_LEFT) && rsel == 0 && !in_ptr.valid) { do_search(); continue; }   /* smart tv: Izquierda vuelve al teclado */
+            if ((d & WPAD_BUTTON_UP) && rsel == 0) { nav_focus = NV_SEARCH; d &= ~WPAD_BUTTON_UP; if (in_ptr.virt) in_ptr.valid = 0; }
+            /* smart tv: Arriba/Abajo saltan entre la fila de canales y la de transmisiones (misma columna);
+               Izquierda/Derecha se mueven de a uno */
+            if ((d & WPAD_BUTTON_DOWN) && rsel < n && nsrow > 0) { int c = rsel - rscroll; if (c < 0) c = 0; if (c > nsrow - 1) c = nsrow - 1; rsel = n + c; d &= ~WPAD_BUTTON_DOWN; if (in_ptr.virt) in_ptr.valid = 0; }
+            else if ((d & WPAD_BUTTON_DOWN) && rsel >= n) d &= ~WPAD_BUTTON_DOWN;
+            if ((d & WPAD_BUTTON_UP) && rsel >= n && n > 0) { int c = rscroll + (rsel - n); if (c > n - 1) c = n - 1; rsel = c; d &= ~WPAD_BUTTON_UP; if (in_ptr.virt) in_ptr.valid = 0; }
+            if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_LEFT)) { if (rsel > 0) rsel--; if (in_ptr.virt) in_ptr.valid = 0; }
+            if (d & (WPAD_BUTTON_DOWN | WPAD_BUTTON_RIGHT)) { if (rsel < tot - 1) rsel++; if (in_ptr.virt) in_ptr.valid = 0; }
+            if (!s_act && (d & WPAD_BUTTON_A) && !in_ptr.valid && tot) { s_act = rsel < n ? 1 : 3; s_arg = rsel < n ? rsel : rsel - n; }
             if (s_act == 1) {
                 if (extra && s_arg == 0) open_channel(NULL, search_q);
                 else { kstream_t r = results.v[s_arg - extra]; open_channel(&r, r.slug); }
                 continue;
             }
-            if (d & WPAD_BUTTON_B) screen = SCR_HOME;
+            if (s_act == 3 && s_arg < nsrow) { kstream_t r = *srow[s_arg]; open_channel(&r, r.slug); continue; }
+            if (s_act == 2) { do_search(); continue; }
+            if (s_act == 4 || (d & WPAD_BUTTON_B)) screen = SCR_HOME;
+        } else if (screen == SCR_FOLLOW) {
+            if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { if (in_ptr.virt) in_ptr.valid = 0; }
+            if (!frow_n(frow)) { int r; for (r = 0; r < 3; r++) if (frow_n(r)) { frow = r; break; } }
+            if (d & WPAD_BUTTON_UP) {
+                int r = frow - 1; while (r >= 0 && !frow_n(r)) r--;
+                if (r >= 0) frow = r; else nav_focus = NV_FOLLOW;
+            } else if (d & WPAD_BUTTON_DOWN) {
+                int r = frow + 1; while (r < 3 && !frow_n(r)) r++;
+                if (r < 3) frow = r;
+            }
+            if (fsel[frow] >= frow_n(frow)) fsel[frow] = frow_n(frow) ? frow_n(frow) - 1 : 0;
+            if (d & WPAD_BUTTON_LEFT) fsel[frow] = fsel[frow] > 0 ? fsel[frow] - 1 : 0;
+            if ((d & WPAD_BUTTON_RIGHT) && fsel[frow] < frow_n(frow) - 1) fsel[frow]++;
+            if (!fol_act && (d & WPAD_BUTTON_A) && !in_ptr.valid && frow_n(frow)) { fol_act = frow + 1; fol_arg = fsel[frow]; }
+            if (fol_act == 1 || fol_act == 3) {
+                kstream_t c = fol[fol_act == 1 ? fol_live_idx[fol_arg] : fol_off_idx[fol_arg]];
+                open_channel(c.live > 0 ? &c : NULL, c.slug); continue;
+            }
+            if (fol_act == 2) {
+                int i, hit = -1;
+                for (i = 0; i < ncats; i++) if (!strcmp(cats[i], fcats[fol_arg])) hit = i;
+                if (hit >= 0) { cat_sel = hit + 1; sel = 0; scroll_t = 0; rebuild_filter(); screen = SCR_LIVE; }
+                else browse_enter();
+                continue;
+            }
+            if (fol_act == 4 || (d & WPAD_BUTTON_2)) { load_follows(); continue; }
+            if (fol_act == 5 || (d & WPAD_BUTTON_B)) { screen = SCR_HOME; continue; }
         } else if (screen == SCR_CLIPS) {
             int per = clip_per_page(), cols = clip_cols();
             if (clips.n) {
@@ -2041,8 +3030,8 @@ int main(int argc, char **argv) {
             if(c_act==6||c_act==7){chat_stop();social_screen(chan.slug,c_act==7);thumbs_pause(0);continue;}
             if (c_act == 1 && chan.live > 0) { start_watch(); continue; }
             if (c_act == 2) { if (k_server[0]) { k_play_mode = (k_play_mode + 1) % PM_N; cfg_save(); } else ui_toast(T("Configur\xc3\xa1 un servidor companion para elegir el modo.")); }
-            if (c_act == 3 || (d & WPAD_BUTTON_B)) { screen = prev_screen == SCR_SEARCH ? SCR_SEARCH : (prev_screen==SCR_BROWSE?SCR_BROWSE:SCR_HOME); continue; }
-            if (d & WPAD_BUTTON_2) { kstream_t c = chan; open_channel(&c, c.slug); }
+            if (c_act == 3 || (d & WPAD_BUTTON_B)) { screen = (prev_screen == SCR_SEARCH || prev_screen == SCR_BROWSE || prev_screen == SCR_LIVE || prev_screen == SCR_FOLLOW) ? prev_screen : SCR_HOME; continue; }
+            if (c_act == 9 || (d & WPAD_BUTTON_2)) { kstream_t c = chan; open_channel(&c, c.slug); }
         }
     }
     /* HOME / Salir: primero se muestra "Saliendo...", despues se cortan los pedidos de red, se frenan los
@@ -2057,5 +3046,6 @@ int main(int argc, char **argv) {
     dlog("salida");dlog_flush(1);
     if (atlog) fclose(atlog);
     gfx_black_now();
+    hw_shutdown();
     return 0;
 }

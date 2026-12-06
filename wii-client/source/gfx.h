@@ -63,6 +63,10 @@ void gfx_get_clip(int *x0, int *y0, int *x1, int *y1);
 enum { IC_NONE = 0, IC_NOTE, IC_SEARCH, IC_SD, IC_MENU, IC_PLAY, IC_PAUSE, IC_NEXT, IC_PREV,
        IC_STOP, IC_VOLUP, IC_VOLDN, IC_UP, IC_DOWN, IC_BACK, IC_OK, IC_SAVE, IC_EQ, IC_HEART, IC_USER, IC_LOCK, IC_CHAT };
 void gfx_icon(int icon, int cx, int cy, int s, u32 c);
+void gfx_video_mask_clear(void);
+void gfx_video_mask_rect(int x, int y, int w, int h);   /* lienzo: zona donde el video NO se dibuja */
+void gfx_vgrad_a(int x, int y, int w, int h, u32 c, int a0, int a1);
+void gfx_hgrad_a(int x, int y, int w, int h, u32 c, int a0, int a1);
 void gfx_blit_scaled_round(const u32 *p, int pw, int ph, int x, int y, int w, int h, int r);
 #endif
 
