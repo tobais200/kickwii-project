@@ -23,6 +23,10 @@ static u64 rep_t0 = 0, rep_last = 0;
 in_ptr_t in_ptr = { 320, 240, 0, 0, 0, 0 };
 static float vx = 320, vy = 240;
 static int ir_edge = 0, ir_was = 0; static u64 ir_edge_t = 0; static float ir_lx = 320;
+/* historial corto de muestras IR validas (lienzo + x cruda) para decidir, al perder el IR, si se salio
+ * en vertical por el medio (borde) o en diagonal / hacia una esquina (no cuenta) */
+#define IRH_N 32
+static struct { float vx, vy, rx; u64 t; } irh[IRH_N]; static int irh_n = 0, irh_i = 0;
 static u64 vlast = 0;
 static int forced = 0;
 
@@ -194,14 +198,34 @@ u32 in_poll(void) {
     {   /* smart tv: recordar si el IR se perdio saliendo por el borde de arriba o de abajo (Dolphin y el Wiimote
          * pierden el IR cerca del borde superior: sin esto la banda de scroll de arriba se frenaba tras una fila) */
         int irv = !forced && wd && wd->ir.valid;
-        if (irv || forced) { ir_edge = 0; ir_was = 1; ir_lx = forced ? 320 : wd->ir.x; }
+        if (irv || forced) {
+            ir_edge = 0; ir_was = 1; ir_lx = forced ? 320 : wd->ir.x;
+            if (irv) { irh_i = (irh_i + 1) % IRH_N; irh[irh_i].vx = gfx_pointer_x((int)wd->ir.x); irh[irh_i].vy = gfx_pointer_y((int)wd->ir.y);
+                       irh[irh_i].rx = wd->ir.x; irh[irh_i].t = now; if (irh_n < IRH_N) irh_n++; }
+            else irh_n = 0;
+        }
         else if (ir_was) {   /* solo si salio por arriba / abajo lejos de los laterales (esquinas y costados no cuentan).
              * El margen se mide en el IR crudo (0..640 del XFB), igual en 4:3 y 16:9 y simetrico: en Dolphin el IR
              * no pasa de x~582, asi que un margen en el lienzo de 854 no llegaba a la esquina derecha. */
             int mid = ir_lx >= 100 && ir_lx <= FB_W - 100;
-            ir_was = 0; ir_edge = !mid ? 0 : vy < 100 ? -1 : vy >= SCR_H - 60 ? 1 : 0; ir_edge_t = now;
+            /* r5: tambien se descarta si en los ultimos 300 ms el IR crudo estuvo cerca de un costado
+             * (x<160 o x>480 de 640) o si el ultimo tramo (~250 ms) fue mas horizontal que vertical:
+             * en diagonal hacia una esquina el IR se pierde por arriba con x todavia en el medio. */
+            float rmin = ir_lx, rmax = ir_lx, ox = vx, oy = vy; int k, side = 0, diag = 0;
+            for (k = 0; k < irh_n; k++) {
+                int j = (irh_i - k + IRH_N) % IRH_N; u32 age = ticks_to_millisecs(now - irh[j].t);
+                if (age > 300) break;
+                if (irh[j].rx < rmin) rmin = irh[j].rx; if (irh[j].rx > rmax) rmax = irh[j].rx;
+                if (age <= 250) { ox = irh[j].vx; oy = irh[j].vy; }
+            }
+            float ddx = vx - ox, ddy = vy - oy;
+            side = rmin < 160 || rmax > FB_W - 160;
+            diag = fabsf(ddx) > 24 && fabsf(ddx) > 0.6f * fabsf(ddy);
+            ir_was = 0; irh_n = 0;
+            ir_edge = (!mid || side || diag) ? 0 : vy < 100 ? -1 : vy >= SCR_H - 60 ? 1 : 0; ir_edge_t = now;
 #ifdef KTV_DEMO
-            dlog("DBG borde: IR perdido en ir.x=%.0f vy=%.0f -> borde=%d", ir_lx, vy, ir_edge);
+            dlog("DBG borde: IR perdido en ir.x=%.0f vy=%.0f (x300ms %.0f..%.0f, d250ms %.0f,%.0f side=%d diag=%d) -> borde=%d",
+                 ir_lx, vy, rmin, rmax, ddx, ddy, side, diag, ir_edge);
 #endif
         }
         if (d) ir_edge = 0;   /* cualquier boton corta el scroll por borde */

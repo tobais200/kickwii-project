@@ -233,7 +233,14 @@ static const kstream_t *filtered_stream(int i) {
 }
 
 /* ---------------------------------------------------------------- red (a pedido) */
+static const char *net_notice = NULL;   /* aviso fijo de "sin red": queda hasta que la red aparece; Actualizar lo oculta mientras reintenta */
+static void net_notice_update(void) {
+    if (!net_notice) return;
+    if (sh_net_up()) { net_notice = NULL; ui_notice(NULL); dlog("red: lista, se quita el aviso fijo"); }
+    else ui_notice(net_notice);
+}
 static void load_live(int reset) {
+    if (net_notice) ui_notice(NULL);
     sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
     ui_backdrop_suspend(1);
     char err[220] = "";
@@ -263,6 +270,7 @@ static void load_live(int reset) {
     rebuild_filter();
     sui_busy_end();
     ui_backdrop_suspend(0);
+    net_notice_update();
 }
 
 static void check_server(void) {
@@ -1929,7 +1937,10 @@ static void draw_band(void) {
                 fmt_hms((long)at, t, sizeof t);
                 int px = kseek_drag ? fx : in_ptr.x, tw = gfx_text_w(&font_small, t) + 10, tx2 = px - tw / 2;
                 if (tx2 < 2) tx2 = 2; if (tx2 + tw > SCR_W - 2) tx2 = SCR_W - 2 - tw;
-                gfx_rrect(tx2, y + 2, tw, 18, 4, 0x1A1C20, 255); gfx_text(&font_small, tx2 + 5, y + 3, t, C_TEXT);
+                /* r6: la burbuja va arriba de la banda (antes en y+2, encima del texto de estado "Reproduciendo VOD...") */
+                int by = y - 22;
+                gfx_video_mask_rect(tx2, by, tw, 18);   /* sobre el video: que el video no la tape */
+                gfx_rrect(tx2, by, tw, 18, 4, 0x000000, 235); gfx_rframe(tx2, by, tw, 18, 4, 1, C_ACCENT, 255); gfx_text(&font_small, tx2 + 5, by + 1, t, C_TEXT);
             }
         }
     } else {
@@ -2599,8 +2610,11 @@ int main(int argc, char **argv) {
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
     if (!net) { sh_net_hold(1); load_live(1); sh_net_hold(0); }   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
-    if (!net) ui_toast(hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
-                                               : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar."));
+    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente */
+        net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
+                                             : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
+        ui_notice(net_notice); dlog("red: sin conexion, aviso fijo en pantalla");
+    }
     else {
         check_server();
         if(auth_due())auth_ensure();
@@ -2613,6 +2627,7 @@ int main(int argc, char **argv) {
     if (net) demo_load();
 #endif
     while (SYS_MainLoop() && !quit) {
+        { static int nn = 0; if (net_notice && ++nn >= 30) { nn = 0; net_notice_update(); } }   /* la red puede aparecer sola (hilo de la intro) */
         guard_where("loop: log");
         dlog_flush(0);
         /* la revision periodica de la sesion (cada ~58 min o al vencer el token) ya no corre
