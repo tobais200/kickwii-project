@@ -2520,6 +2520,7 @@ static u32 demo_tick(void) {
         dlog("guion %.1f: %s %s %d", now, c, a, dg[idg].y);
         if (!strcmp(c, "ptr")) in_set_ptr(dg[idg].x, dg[idg].y, 1);
         else if (!strcmp(c, "noptr")) in_hide_ptr();
+        else if (!strcmp(c, "sinir")) { extern u64 demo_noir_until; demo_noir_until = gettime() + secs_to_ticks(dg[idg].x > 0 ? dg[idg].x : 5); }
         else if (!strcmp(c, "press")) { demo_hold = WPAD_BUTTON_A; b |= WPAD_BUTTON_A; }
         else if (!strcmp(c, "release")) demo_hold = 0;
         else if (!strcmp(c, "btn")) b |= !strcmp(a, "A") ? WPAD_BUTTON_A : !strcmp(a, "B") ? WPAD_BUTTON_B : !strcmp(a, "UP") ? WPAD_BUTTON_UP :
