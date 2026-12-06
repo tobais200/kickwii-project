@@ -239,6 +239,12 @@ static void net_notice_update(void) {
     if (sh_net_up()) { net_notice = NULL; ui_notice(NULL); dlog("red: lista, se quita el aviso fijo"); }
     else ui_notice(net_notice);
 }
+/* r7: con el aviso fijo de "sin red" activo, los errores de red al cargar listas no salen como toast
+ * (el toast tapaba el aviso ~4 s; el error ya queda escrito en la pantalla) */
+static void net_err_toast(const char *err) {
+    if (net_notice && !sh_net_up()) { dlog("red: aviso fijo activo, sin toast: %s", err); return; }
+    ui_toast(err);
+}
 static void load_live(int reset) {
     if (net_notice) ui_notice(NULL);
     sh_net_retry();   /* Actualizar: reintenta la red aunque haya fallado hace poco */
@@ -265,7 +271,7 @@ static void load_live(int reset) {
     live_loaded = 1;
     live_more = r > 0 && more;
     snprintf(live_err, sizeof(live_err), "%s", r < 0 ? err : "");
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     LOG("live: r=%d n=%d more=%d mock=%d err=%s", r, live.n, live_more, k_last_mock, err);
     rebuild_filter();
     sui_busy_end();
@@ -303,7 +309,7 @@ static void open_channel(const kstream_t *from, const char *slug) {
     int r; BUSY(r = kw_channel(slug, &chan, err, sizeof(err)));
     sui_busy_end();
     snprintf(chan_err, sizeof(chan_err), "%s", r < 0 ? err : "");
-    if (r < 0 && !from) { ui_toast(err); return; }
+    if (r < 0 && !from) { net_err_toast(err); return; }
     LOG("channel %s: r=%d live=%d viewers=%d cat=%s err=%s", slug, r, chan.live, chan.viewers, chan.cat, err);
     vods_loaded = 0; vod_sel = 0; vod_row_pg = 0; vods_err[0] = 0;
     if (r >= 0 || chan.slug[0]) {
@@ -428,7 +434,7 @@ static void more_clips(void) {
     sui_busy("KickWii", T("Cargando clips..."));
     BUSY(r = kw_clips(chan.slug, clip_period, &clips, err, sizeof(err)));
     sui_busy_end();
-    if (r < 0) ui_toast(err);
+    if (r < 0) net_err_toast(err);
     LOG("clips more: r=%d n=%d", r, clips.n);
 }
 static void start_clip(int i) {
@@ -1016,8 +1022,13 @@ static void draw_home(void) {
             int nr = home_srow;
             if (edge) nr = home_row_step(home_srow, edge); else
             /* bandas de scroll: abajo desde 34 px sobre la barra de ayuda hasta el borde (SCR_H), arriba desde el borde
-             * (y = 0) hasta y = 114; sobre los botones de la barra de ayuda / superior no se scrollea (sus clics siguen igual) */
-            if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H && !(in_ptr.y >= SCR_H - 26 && (ui_hint_hot || in_ptr.x >= ui_hint_x0))) nr = home_row_step(home_srow, 1);
+             * (y = 0) hasta y = 114; sobre los botones de la barra de ayuda / superior no se scrollea (sus clics siguen igual)
+             * r7: pegado al borde de abajo en el medio (ultimos 4 px, lejos de las esquinas; el puntero fuera de la pantalla queda en y=479) se sigue
+             * scrolleando aunque haya botones de ayuda debajo: antes en y=479 solo bajaba la fila al pasar por la banda */
+            if (in_ptr.y >= SCR_H - 26 - 34 && in_ptr.y < SCR_H && !(in_ptr.y >= SCR_H - 26 && (in_ptr.y < SCR_H - 4 || in_ptr.x < SCR_W / 6 || in_ptr.x > SCR_W - SCR_W / 6) && (ui_hint_hot || in_ptr.x >= ui_hint_x0))) nr = home_row_step(home_srow, 1);
+#ifdef KTV_DEMO
+            else if (in_ptr.y >= SCR_H - 26) { static u64 lt = 0; if (!lt || ticks_to_millisecs(gettime() - lt) > 1000) { lt = gettime(); dlog("DBG banda: sin scroll sobre la barra de ayuda (ptr %d,%d hot=%d x0=%d)", in_ptr.x, in_ptr.y, ui_hint_hot, ui_hint_x0); } }
+#endif
             else if (in_ptr.y >= 0 && in_ptr.y < 78 + 36 && home_srow > 0 && !(in_ptr.y < 44 && tb_hot)) nr = home_row_step(home_srow, -1);
             if (nr != home_srow) {
 #ifdef KTV_DEMO
@@ -2609,11 +2620,12 @@ int main(int argc, char **argv) {
 #ifdef KBD_BENCH
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
-    if (!net) { sh_net_hold(1); load_live(1); sh_net_hold(0); }   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
-    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente */
+    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
+                   * r7: se arma ANTES de cargar la lista, asi aparece apenas se rinde la intro (20 s) y sin el toast de error */
         net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
                                              : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
         ui_notice(net_notice); dlog("red: sin conexion, aviso fijo en pantalla");
+        sh_net_hold(1); load_live(1); sh_net_hold(0);   /* la pantalla muestra "sin red" en vez de quedar en "Cargando..." */
     }
     else {
         check_server();
