@@ -2624,6 +2624,7 @@ static u32 demo_tick(void) {
         else if (!strcmp(c, "inicio")) { screen = SCR_HOME; home_row = home_srow = 0; nav_focus = -1; }
         else if (!strcmp(c, "fav")) { int ok = social_toggle_favorite(a); dlog("guion: fav %s -> %d, guardado=%d", a, ok, social_favorite(a)); fol_loaded = 0; }
         else if (!strcmp(c, "seguidos")) { screen = SCR_FOLLOW; nav_focus = -1; }
+        else if (!strcmp(c, "acerca")) sui_text_view(T("Acerca de"), T("A/B: volver"), about_text());   /* captura de Acerca de */
         else if (!strcmp(c, "buscar")) {
             char err[220] = ""; snprintf(search_q, sizeof(search_q), "%s", a);
             klist_clear(&results); rsel = 0; rscroll = 0;
