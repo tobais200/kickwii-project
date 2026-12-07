@@ -879,3 +879,126 @@ int kw_vod_variant(const kvod_t *v, char **url, char *err, int esz) {
     (void)lo_h; (void)lo_rel;
     return 1;
 }
+
+/* ------------------------------------------------------------------ eventos (Inicio)
+ * kick.com/events usa web.kick.com/api/v1/events/browse: lista publica (sin login) de los
+ * eventos con fase "live" / "pre" (proximos) / "post", titulo, organizador, banner y cuantos
+ * directos tiene cada uno. Pesa ~230 KB (55 KB con gzip): se recorre una vez y solo se
+ * guardan KEV_MAX + KEV_MAX eventos chicos (sin descripciones). El banner original es un PNG
+ * de 1620x328 (hasta 800 KB): se pide achicado por el CDN de Kick (cdn-cgi/image, JPEG ~15 KB). */
+static int ev_lang_ok(const char *e) {
+    if (k_lang == 1) return 1;   /* todos los idiomas */
+    const char *a = jget(e, "languages"), *x; const char *want = k_langs[k_lang]; int wl = strlen(want);
+    for (x = a ? jarr_first(a) : NULL; x; x = jarr_next(x)) {
+        char l[16]; jstr(x, l, sizeof l);
+        if (!strncmp(l, want, wl) && (!l[wl] || l[wl] == '-')) return 1;
+    }
+    return 0;
+}
+static u32 ev_hex(const char *h) { unsigned v = 0; if (h && h[0] == '#' && sscanf(h + 1, "%6x", &v) == 1) return v; return 0x1E2A18; }
+static void ev_banner(const char *url, char *out, int sz) {
+    static const char host[] = "https://content.kick.com/";
+    out[0] = 0;
+    if (!strncmp(url, host, sizeof host - 1) && !strstr(url, "/cdn-cgi/"))
+        snprintf(out, sz, "%scdn-cgi/image/width=400,format=jpeg/%s", host, url + sizeof host - 1);
+}
+/* inserta ordenado; los del idioma elegido siempre antes que los demas */
+static void ev_insert(kevlist_t *L, int *lm, const kevent_t *ev, int match, int (*before)(const kevent_t *, const kevent_t *)) {
+    int i, pos = 0;
+    if (match) { for (pos = 0; pos < lm[0] && before(&L->v[pos], ev); pos++); }
+    else { for (pos = lm[0]; pos < L->n && before(&L->v[pos], ev); pos++); }
+    if (pos >= KEV_MAX) return;
+    int last = L->n < KEV_MAX ? L->n : KEV_MAX - 1;
+    if (!match && pos > last) return;
+    for (i = last; i > pos; i--) L->v[i] = L->v[i - 1];
+    L->v[pos] = *ev;
+    if (L->n < KEV_MAX) L->n++;
+    if (match && lm[0] < KEV_MAX) lm[0]++;
+}
+static int ev_live_before(const kevent_t *a, const kevent_t *b) { return a->nlive != b->nlive ? a->nlive > b->nlive : a->views >= b->views; }
+static int ev_pre_before(const kevent_t *a, const kevent_t *b) { return strcmp(a->start, b->start) <= 0; }
+int kw_events(kevlist_t *live, kevlist_t *pre, char *err, int esz) {
+    sh_resp_t r; const char *arr, *e; int lml = 0, lmp = 0;
+    live->n = pre->n = 0;
+#ifdef TEST_NO_EVENTS
+    snprintf(err, esz, "prueba: sin eventos"); return -1;   /* SOLO prueba en Dolphin de las tiras de destacados */
+#endif
+    if (!kget("https://web.kick.com/api/v1/events/browse", &r, err, esz)) { sh_resp_free(&r); return -1; }
+    arr = jpath(jws(r.data), "data.events");
+    if (!arr) { snprintf(err, esz, "%s", T("Respuesta inesperada (no es JSON).")); sh_resp_free(&r); return -1; }
+    for (e = jarr_first(arr); e; e = jarr_next(e)) {
+        char ph[8], cs[64], b[400]; kevent_t ev; memset(&ev, 0, sizeof ev);
+        if (is_true(jget(e, "is_draft"))) continue;
+        jcopy(e, "phase", ph, sizeof ph);
+        if (!strcmp(ph, "live")) ev.phase = KEV_LIVE; else if (!strcmp(ph, "pre")) ev.phase = KEV_PRE; else continue;
+        const char *cat = jget(e, "category");
+        jcopy(cat, "name", ev.cat, sizeof ev.cat); jcopy(cat, "slug", cs, sizeof cs);
+        if (!k_show_mature && kick_is_gambling(ev.cat, cs)) continue;
+        ev.nlive = (int)jnum(jget(e, "num_livestreams"));
+        if (ev.phase == KEV_LIVE && ev.nlive <= 0) continue;   /* "en vivo" sin ningun directo: nada para ver */
+        jcopy(e, "id", ev.id, sizeof ev.id);
+        jcopy(e, "title", ev.title, sizeof ev.title);
+        jcopy(jpath(e, "organiser.channel"), "slug", ev.org, sizeof ev.org);
+        if (!ev.id[0] || !ev.title[0] || !valid_slug(ev.org)) continue;
+        jcopy(e, "start_time", ev.start, sizeof ev.start);
+        ev.views = (int)jnum(jget(e, "view_count"));
+        jcopy(jget(e, "assets"), "banner", b, 160); ev_banner(b, ev.banner, sizeof ev.banner);
+        jcopy(jget(e, "palette"), "accent_promo_poster", b, sizeof b); ev.color = ev_hex(b);
+        int m = ev_lang_ok(e);
+        if (ev.phase == KEV_LIVE) ev_insert(live, &lml, &ev, m, ev_live_before);
+        else ev_insert(pre, &lmp, &ev, m, ev_pre_before);
+    }
+    sh_resp_free(&r);
+    /* con pocos del idioma elegido se completa con los de otros idiomas; con 3 o mas, solo los del idioma */
+    if (lml >= 3) live->n = lml;
+    if (lmp >= 3) pre->n = lmp;
+    return live->n + pre->n;
+}
+int kw_event_top(const char *event_id, char *slug, int ssz, char *err, int esz) {
+    char url[200]; sh_resp_t r; const char *arr, *e; int best = -1;
+    slug[0] = 0;
+    if (!event_id[0] || strlen(event_id) > 39 || strchr(event_id, '/') || strchr(event_id, '?')) return 0;
+    snprintf(url, sizeof url, "https://web.kick.com/api/v1/events/%s/streams?limit=12", event_id);
+    if (!kget(url, &r, err, esz)) { sh_resp_free(&r); return 0; }
+    arr = jpath(jws(r.data), "data.streams");
+    for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+        const char *ls = jget(e, "livestream"); char s[48];
+        if (!k_show_mature && is_true(jget(ls, "is_mature"))) continue;
+        int v = (int)jnum(jget(ls, "view_count"));
+        jcopy(jget(e, "channel"), "slug", s, sizeof s);
+        if (valid_slug(s) && v > best) { best = v; snprintf(slug, ssz, "%s", s); }
+    }
+    sh_resp_free(&r);
+    return slug[0] != 0;
+}
+int kw_featured(klist_t *out, char *err, int esz) {
+    char url[160]; sh_resp_t r; const char *arr, *e; int n = 0;
+    snprintf(url, sizeof url, "https://kick.com/stream/featured-livestreams/%s", k_lang == 1 ? "en" : k_langs[k_lang]);
+    if (!kget(url, &r, err, esz)) { sh_resp_free(&r); return -1; }
+    arr = jget(jws(r.data), "data");
+    for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+        const char *ch = jget(e, "channel"), *u = ch ? jget(ch, "user") : NULL, *cats = jget(e, "categories"), *c0 = cats ? jarr_first(cats) : NULL;
+        char cs[64] = "";
+        if (!is_true(jget(e, "is_live"))) continue;
+        kstream_t *s = klist_add(out);
+        if (!s) break;
+        jcopy(ch, "slug", s->slug, sizeof s->slug);
+        if (!valid_slug(s->slug)) { out->n--; continue; }
+        jcopy(u, "username", s->name, sizeof s->name);
+        jcopy(e, "session_title", s->title, sizeof s->title);
+        if (c0) { jcopy(c0, "name", s->cat, sizeof s->cat); jcopy(c0, "slug", cs, sizeof cs); s->catid = (unsigned long)jnum(jget(c0, "id")); }
+        jcopy(e, "start_time", s->start, sizeof s->start);
+        small_thumb(jget(e, "thumbnail"), s->thumb, sizeof s->thumb);
+        jcopy(u, "profile_pic", s->avatar, sizeof s->avatar);
+        s->channel_id = (unsigned long)jnum(jget(e, "channel_id"));
+        s->viewers = (int)jnum(jget(e, "viewer_count"));
+        s->mature = is_true(jget(e, "is_mature"));
+        s->gambling = kick_is_gambling(s->cat, cs);
+        s->live = 1;
+        if (!s->name[0]) snprintf(s->name, sizeof s->name, "%s", s->slug);
+        kstream_style(s);
+        n++;
+    }
+    sh_resp_free(&r);
+    return n;
+}

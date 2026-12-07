@@ -196,6 +196,28 @@ int  kw_live(char *after, int asz, klist_t *out, int *more, char *err, int esz);
 int sh_request_bg(const char *url,const char *const *headers,sh_resp_t *r,const volatile int *cancel);
 int kw_category_live(unsigned long id,char *after,int asz,klist_t *out,int *more,char *err,int esz);
 int  kw_search(const char *q, klist_t *out, char *err, int esz);
+/* eventos de Kick (kick.com/events): web.kick.com/api/v1/events/browse, publico y sin login */
+#define KEV_MAX 12
+enum { KEV_LIVE = 1, KEV_PRE = 2 };
+typedef struct {
+    char id[40];          /* id del evento (para pedir sus directos) */
+    char title[96];
+    char org[48];         /* organizador (canal) */
+    char banner[200];     /* banner del evento achicado por el CDN de Kick (JPEG de 400 px) */
+    char start[24];       /* ISO 8601 UTC */
+    char cat[48];
+    int  phase;           /* KEV_LIVE / KEV_PRE */
+    int  nlive;           /* directos del evento ahora */
+    int  views;
+    u32  color;           /* color de la paleta del evento (tarjeta sin banner) */
+} kevent_t;
+typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
+/* llena live (en vivo, mas directos primero) y pre (proximos, el mas cercano primero); primero los del idioma elegido */
+int  kw_events(kevlist_t *live, kevlist_t *pre, char *err, int esz);
+/* canal con mas espectadores de un evento en vivo; 1 = ok */
+int  kw_event_top(const char *event_id, char *slug, int ssz, char *err, int esz);
+/* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */
+int  kw_featured(klist_t *out, char *err, int esz);
 /* 1 = en vivo, 0 = offline, -1 error */
 int  kw_channel(const char *slug, kstream_t *s, char *err, int esz);
 /* arma la URL de video para el reproductor (y como renovar el token) */
