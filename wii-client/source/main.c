@@ -63,14 +63,14 @@ static char cats[8][48],catsart[8][768]; static unsigned long catsid[8]; static 
 static klist_t hstrip[NSTRIP]; static int hstrip_state[NSTRIP], hstrip_sel[NSTRIP]; static char hstrip_name[NSTRIP][48];
 static unsigned long hstrip_id[NSTRIP]; static u64 hstrip_next[NSTRIP]; static int strip_want = -1;
 static void strips_reset(void) { int k; for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; hstrip_name[k][0] = 0; hstrip_id[k] = 0; hstrip_next[k] = 0; } strip_want = -1; }
-/* Inicio: 2 tiras de eventos de Kick debajo de Categorias (en vivo y proximos, como kick.com/events);
- * si una no tiene eventos, la reemplazan los destacados de la portada de Kick. Se piden al entrar en pantalla. */
-#define NEV 2
-enum { EVK_NONE = 0, EVK_LIVE, EVK_PRE, EVK_FEAT };
-static klist_t ev_live, ev_pre, ev_feat;   /* un directo concreto por tarjeta (ver kw_events) */
+/* Inicio: UNA tira "Eventos" debajo de Categorias (destacado de Kick, eventos en vivo y proximos; ver
+ * kw_events); sin eventos la llenan los destacados de la portada de Kick. Se pide al entrar en pantalla. */
+#define NEV 1
+enum { EVK_NONE = 0, EVK_LIVE, EVK_FEAT };
+static klist_t ev_live, ev_feat;   /* un directo/canal concreto por tarjeta */
 static int ev_state = 0, ev_n = 0, ev_kind[NEV], ev_sel[NEV], ev_want = 0;   /* ev_state: 0 sin pedir, 1 listo, -1 error */
-static void events_reset(void) { klist_clear(&ev_live); klist_clear(&ev_pre); klist_clear(&ev_feat); ev_state = 0; ev_n = 0; ev_sel[0] = ev_sel[1] = 0; ev_want = 0; }
-static int ev_items(int j) { if (ev_state <= 0 || j >= ev_n) return 0; return ev_kind[j] == EVK_LIVE ? ev_live.n : ev_kind[j] == EVK_PRE ? ev_pre.n : ev_kind[j] == EVK_FEAT ? ev_feat.n : 0; }
+static void events_reset(void) { klist_clear(&ev_live); klist_clear(&ev_feat); ev_state = 0; ev_n = 0; ev_sel[0] = 0; ev_want = 0; }
+static int ev_items(int j) { if (ev_state <= 0 || j >= ev_n) return 0; return ev_kind[j] == EVK_LIVE ? ev_live.n : ev_kind[j] == EVK_FEAT ? ev_feat.n : 0; }
 static int bsel=0,b_act=0,rec_pick=-1,watch_details=1;
 static u64 layout_grace = 0;
 static int watch_chat_started = 0;
@@ -825,7 +825,7 @@ static int h_act = HA_NONE, h_arg = 0;
 
 /* ---------------------------------------------------------------- Inicio: destacado + filas */
 static int home_srow = 0;   /* fila a la que sigue el scroll (el puntero mueve el foco, no el scroll) */
-static int home_row = 0, hcat = 0, hsc[2 + NEV + NSTRIP], hsc_t[2 + NEV + NSTRIP], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2-3 eventos, 4.. tiras por categoria */
+static int home_row = 0, hcat = 0, hsc[2 + NEV + NSTRIP], hsc_t[2 + NEV + NSTRIP], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2 eventos, 3.. tiras por categoria */
 static int home_anim = 0;   /* 1 mientras algo se desliza: redibujar */
 /* interfaz nueva: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
 static void row_edge(int *t, int y, int h, int content, int view) {
@@ -848,7 +848,7 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HSTRIP_Y(k) (HEV_Y(home_nev()) + (k) * 140)
 #define HEV_CW (2 * HROW_CW + HROW_GAP)   /* tarjeta de evento: ancha, como el banner de kick.com/events */
 /* filas validas del Inicio */
-static int home_nev(void) { if (active_category.id) return 0; return ev_state == 0 ? NEV : ev_n; }   /* sin pedir: los 2 lugares con "Cargando..." */
+static int home_nev(void) { if (active_category.id) return 0; return ev_state == 0 ? NEV : ev_n; }   /* sin pedir: el lugar con "Cargando..." */
 static int home_nstrips(void) { return active_category.id ? 0 : (ncats < NSTRIP ? ncats : NSTRIP); }
 static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; if (r < 2 + NEV) return r >= 2 && r - 2 < home_nev(); return r - 2 - NEV < home_nstrips(); }
 static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < 2 + NEV + NSTRIP && !home_row_ok(n)) n += dir; return n >= 0 && n < 2 + NEV + NSTRIP ? n : r; }
@@ -1014,12 +1014,11 @@ static void draw_home(void) {
         int j, ne = home_nev(), ch = HROW_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         for (j = 0; j < ne; j++) {
             int y = HEV_Y(j) + oy, r = 2 + j, kind = ev_state > 0 ? ev_kind[j] : EVK_NONE;
-            int tk = ev_state > 0 ? kind : (j ? EVK_PRE : EVK_LIVE);
             if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
             if (ev_state == 0 && !ev_want && y < SCR_H - 26 - 20) ev_want = 1;
             int cw = kind == EVK_FEAT ? HROW_CW : HEV_CW, n = ev_items(j);
             gfx_clip(0, 44, W, SCR_H - 26 - 44);
-            row_title_pair(MX, y - 24, tk == EVK_PRE ? T("Pr\xc3\xb3ximos| eventos") : tk == EVK_FEAT ? T("Destacados| en Kick") : T("Eventos| en vivo"));
+            row_title_pair(MX, y - 24, T("Eventos"));
             if (ev_sel[j] >= n) ev_sel[j] = n ? n - 1 : 0;
             int fx = ev_sel[j] * (cw + HROW_GAP);
             if (fx < hsc_t[r]) hsc_t[r] = fx;
@@ -1039,7 +1038,7 @@ static void draw_home(void) {
                         hov = wide_card(s, x, y, cw, ch, foc, 1);
                         gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
                     } else {
-                        const kstream_t *ev = kind == EVK_LIVE ? &ev_live.v[i] : &ev_pre.v[i];
+                        const kstream_t *ev = &ev_live.v[i];
                         char line[200];   /* debajo: el evento (en vivo) o la categoria (proximo, el titulo ya esta en la tarjeta) */
                         if (ev->live || !ev->cat[0]) snprintf(line, sizeof line, "%s", ev->bio); else snprintf(line, sizeof line, "%s", ev->cat);
                         hov = event_card(ev, x, y, cw, ch, foc);
@@ -2688,11 +2687,11 @@ static void load_events(void) {
     char err[220] = ""; int r, f = 0;
     ui_backdrop_suspend(1);
     sui_busy("KickWii", T("Cargando eventos..."));
-    BUSY(r = kw_events(&ev_live, &ev_pre, err, sizeof err));
-    if (r < 0) { dlog("eventos: %s", err); klist_clear(&ev_live); klist_clear(&ev_pre); }
+    BUSY(r = kw_events(&ev_live, err, sizeof err));
+    if (r < 0) { dlog("eventos: %s", err); klist_clear(&ev_live); }
     { klist_t *L = &ev_live; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) L->v[o] = L->v[i]; o++; } L->n = o; }
     klist_clear(&ev_feat);
-    if (!ev_live.n || !ev_pre.n) {   /* falta una tira: destacados de la portada de Kick */
+    if (!ev_live.n) {   /* sin eventos: destacados de la portada de Kick en la misma tira */
         char e2[220] = "";
         BUSY(f = kw_featured(&ev_feat, e2, sizeof e2));
         if (f < 0) { dlog("destacados: %s", e2); klist_clear(&ev_feat); }
@@ -2706,18 +2705,17 @@ static void load_events(void) {
     ui_backdrop_suspend(0);
     ev_n = 0;
     if (ev_live.n) ev_kind[ev_n++] = EVK_LIVE;
-    if (ev_pre.n) ev_kind[ev_n++] = EVK_PRE;
-    if (ev_n < NEV && ev_feat.n) ev_kind[ev_n++] = EVK_FEAT;
+    else if (ev_feat.n) ev_kind[ev_n++] = EVK_FEAT;
     if (!ev_n) { ev_state = -1; ev_n = 1; ev_kind[0] = EVK_NONE; }
     else ev_state = 1;
-    ev_sel[0] = ev_sel[1] = 0; hsc[2] = hsc_t[2] = hsc[3] = hsc_t[3] = 0;
-    dlog("eventos: %d en vivo, %d proximos, %d destacados (tiras %d)", ev_live.n, ev_pre.n, ev_feat.n, ev_state > 0 ? ev_n : 0);
+    ev_sel[0] = 0; hsc[2] = hsc_t[2] = 0;
+    dlog("tira Eventos: %d tarjetas de eventos, %d destacados de reemplazo", ev_live.n, ev_feat.n);
 }
 /* cada tarjeta ya es un directo/canal concreto: se abre directo, sin otro pedido */
 static void open_event(int j, int i) {
     if (j >= ev_n || i >= ev_items(j)) return;
     ev_sel[j] = i;
-    kstream_t r = ev_kind[j] == EVK_FEAT ? ev_feat.v[i] : ev_kind[j] == EVK_LIVE ? ev_live.v[i] : ev_pre.v[i];
+    kstream_t r = ev_kind[j] == EVK_FEAT ? ev_feat.v[i] : ev_live.v[i];
     dlog("evento \"%s\" -> canal %s", r.bio, r.slug);
     if (ev_kind[j] != EVK_FEAT) { r.bio[0] = 0; r.banner[0] = 0; }   /* eran del evento, no del canal */
     open_channel(r.live ? &r : NULL, r.slug);

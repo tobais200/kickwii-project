@@ -202,21 +202,25 @@ int  kw_live(char *after, int asz, klist_t *out, int *more, char *err, int esz);
 int sh_request_bg(const char *url,const char *const *headers,sh_resp_t *r,const volatile int *cancel);
 int kw_category_live(unsigned long id,char *after,int asz,klist_t *out,int *more,char *err,int esz);
 int  kw_search(const char *q, klist_t *out, char *err, int esz);
-/* eventos de Kick (kick.com/events): web.kick.com/api/v1/events/browse + /v1/events/<id>/streams, publicos y sin login.
- * Cada tarjeta del Inicio es UN directo concreto: el del organizador del evento si esta en vivo; si no, el de mas
- * espectadores solo si se destaca claro (si no, el evento se salta). Proximos: el canal del organizador.
- * En el kstream_t: name/avatar = streamer, title = titulo del directo (o del evento si es proximo),
- * bio = titulo del evento, banner = banner del evento achicado (JPEG de 400 px), start = inicio (UTC). */
+/* tira "Eventos" del Inicio (como la app de Kick para TV/celular, que usa la misma API publica y sin login de
+ * web.kick.com): 1) el evento destacado de Kick (/v1/events/featured, el banner especial de la portada),
+ * 2) eventos en vivo (/v1/events/browse, primero la categoria Special Events), 3) proximos.
+ * Cada tarjeta es UN directo concreto: en vivo, el del organizador si esta en vivo; si no, el de mas
+ * espectadores solo si se destaca claro (si no, el evento se salta; /v1/events/<id>/streams). Proximos: el
+ * canal del organizador. En el kstream_t: name/avatar = streamer, title = titulo del directo (o del evento si
+ * es proximo), bio = titulo del evento, banner = banner del evento (JPEG de 400 px), start = inicio (UTC),
+ * verified = 1 si es el destacado de Kick. */
 #define KEV_MAX 12
-#define KEV_LIVE_TRY 8   /* eventos en vivo a consultar (1 pedido cada uno) */
+#define KEV_OUT 16        /* tarjetas en la tira */
+#define KEV_LIVE_TRY 8    /* eventos en vivo a consultar (1 pedido cada uno) */
 enum { KEV_LIVE = 1, KEV_PRE = 2 };
 typedef struct {
     char id[40], title[96], org[48], org_name[48], org_avatar[200], banner[200], start[24], cat[48];
     unsigned long org_cid;
-    int  phase, nlive, views;
+    int  phase, nlive, views, special, featured;
 } kevent_t;
 typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
-int  kw_events(klist_t *live, klist_t *pre, char *err, int esz);
+int  kw_events(klist_t *out, char *err, int esz);
 /* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */
 int  kw_featured(klist_t *out, char *err, int esz);
 /* 1 = en vivo, 0 = offline, -1 error */
