@@ -202,9 +202,10 @@ int  kw_live(char *after, int asz, klist_t *out, int *more, char *err, int esz);
 int sh_request_bg(const char *url,const char *const *headers,sh_resp_t *r,const volatile int *cancel);
 int kw_category_live(unsigned long id,char *after,int asz,klist_t *out,int *more,char *err,int esz);
 int  kw_search(const char *q, klist_t *out, char *err, int esz);
-/* tira "Eventos" del Inicio (como la app de Kick para TV/celular, que usa la misma API publica y sin login de
- * web.kick.com): 1) el evento destacado de Kick (/v1/events/featured, el banner especial de la portada),
- * 2) eventos en vivo (/v1/events/browse, primero la categoria Special Events), 3) proximos.
+/* tira "Eventos" del Inicio: SOLO eventos especiales (como el del tour por Japon), con la misma API publica y sin
+ * login de web.kick.com que usan kick.com y la app de Kick para TV/celular: 1) el evento destacado de Kick
+ * (/v1/events/featured, el banner especial de la portada), 2) eventos de la categoria Special Events de
+ * /v1/events/browse en vivo y 3) proximos. Sin ninguno, la tira no aparece.
  * Cada tarjeta es UN directo concreto: en vivo, el del organizador si esta en vivo; si no, el de mas
  * espectadores solo si se destaca claro (si no, el evento se salta; /v1/events/<id>/streams). Proximos: el
  * canal del organizador. En el kstream_t: name/avatar = streamer, title = titulo del directo (o del evento si

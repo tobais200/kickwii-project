@@ -63,8 +63,8 @@ static char cats[8][48],catsart[8][768]; static unsigned long catsid[8]; static 
 static klist_t hstrip[NSTRIP]; static int hstrip_state[NSTRIP], hstrip_sel[NSTRIP]; static char hstrip_name[NSTRIP][48];
 static unsigned long hstrip_id[NSTRIP]; static u64 hstrip_next[NSTRIP]; static int strip_want = -1;
 static void strips_reset(void) { int k; for (k = 0; k < NSTRIP; k++) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; hstrip_name[k][0] = 0; hstrip_id[k] = 0; hstrip_next[k] = 0; } strip_want = -1; }
-/* Inicio: UNA tira "Eventos" debajo de Categorias (destacado de Kick, eventos en vivo y proximos; ver
- * kw_events); sin eventos la llenan los destacados de la portada de Kick. Se pide al entrar en pantalla. */
+/* Inicio: UNA tira "Eventos" debajo de Categorias, solo con eventos especiales (ver kw_events). Se pide cuando
+ * su lugar entra en pantalla; sin eventos especiales (o si falla) la tira no existe: ni titulo ni fila vacia. */
 #define NEV 1
 enum { EVK_NONE = 0, EVK_LIVE, EVK_FEAT };
 static klist_t ev_live, ev_feat;   /* un directo/canal concreto por tarjeta */
@@ -848,7 +848,7 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HSTRIP_Y(k) (HEV_Y(home_nev()) + (k) * 140)
 #define HEV_CW (2 * HROW_CW + HROW_GAP)   /* tarjeta de evento: ancha, como el banner de kick.com/events */
 /* filas validas del Inicio */
-static int home_nev(void) { if (active_category.id) return 0; return ev_state == 0 ? NEV : ev_n; }   /* sin pedir: el lugar con "Cargando..." */
+static int home_nev(void) { if (active_category.id || ev_state <= 0) return 0; return ev_n; }   /* sin pedir o sin especiales: no hay fila */
 static int home_nstrips(void) { return active_category.id ? 0 : (ncats < NSTRIP ? ncats : NSTRIP); }
 static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; if (r < 2 + NEV) return r >= 2 && r - 2 < home_nev(); return r - 2 - NEV < home_nstrips(); }
 static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < 2 + NEV + NSTRIP && !home_row_ok(n)) n += dir; return n >= 0 && n < 2 + NEV + NSTRIP ? n : r; }
@@ -867,15 +867,26 @@ static void fmt_until(const char *start, char *o, int sz) {
     else if (mins < 48 * 60) snprintf(o, sz, T("En %d h"), (int)(mins / 60));
     else snprintf(o, sz, T("En %d d"), (int)(mins / 1440));
 }
-/* tarjeta de evento = UN directo concreto: a la izquierda la miniatura del directo (o el banner del evento si
- * todavia no empezo); a la derecha avatar + nombre del streamer bien grande, el titulo y EN VIVO + espectadores
- * o cuanto falta ("En 4 h"). */
+/* imagen entera dentro de w x h (sin recortar: el arte del evento se ve completo), centrada sobre un fondo */
+static void blit_contain(const kimg_t *im, int x, int y, int w, int h, int r, u32 bg) {
+    gfx_rrect(x, y, w, h, r, bg, 255);
+    if (!im || !im->px || im->w <= 0 || im->h <= 0) return;
+    int dw = w, dh = (int)((long long)im->h * w / im->w);
+    if (dh > h) { dh = h; dw = (int)((long long)im->w * h / im->h); }
+    if (dw < 1 || dh < 1) return;
+    gfx_blit_scaled_round(im->px, im->w, im->h, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, dw == w && dh == h ? r : 0);
+}
+/* tarjeta de evento especial = UN directo/canal concreto: a la izquierda la imagen propia del evento (o, si no
+ * tiene, el banner del canal) completa, sin recortar; si no hay ninguna, la miniatura del directo y si no un
+ * marcador con el avatar. A la derecha avatar + nombre del streamer bien grande, el titulo y EN VIVO +
+ * espectadores o cuanto falta ("En 4 h"). */
 static int event_card(const kstream_t *s, int x, int y, int w, int h, int focus) {
     int hov = ui_hover(x, y, w, h), iw0 = HROW_CW;
     gfx_rrect(x, y, w, h, 8, C_PANEL, 255);
-    const char *img = s->live ? s->thumb : s->banner;
-    const kimg_t *im = img[0] ? thumb_get(img) : NULL;
-    if (im) blit_cover(im, x, y, iw0, h, 8);
+    const kimg_t *art = s->banner[0] ? thumb_get(s->banner) : NULL;
+    const kimg_t *th = !art && s->thumb[0] ? thumb_get(s->thumb) : NULL;
+    if (art) blit_contain(art, x, y, iw0, h, 8, gfx_mix(s->color, C_BG, 200));
+    else if (th) blit_cover(th, x, y, iw0, h, 8);
     else { gfx_rrect(x, y, iw0, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + iw0 / 2 - 22, y + h / 2 - 22, 44, 0); }
     int x0 = x + iw0 + 10, iw = w - iw0 - 18;
     avatar(s, s->avatar, x0, y + 7, 26, 0);
@@ -1009,13 +1020,13 @@ static void draw_home(void) {
             row_edge(&hsc_t[1], y, ch, n * (cw + HROW_GAP) + 16, view);
         }
     }
-    /* tiras de eventos (debajo de Categorias): en vivo y proximos; sin eventos, destacados de la portada de Kick */
+    /* tira de eventos especiales (debajo de Categorias); se pide cuando su lugar entra en pantalla */
+    if (ev_state == 0 && !ev_want && !active_category.id && HEV_Y(0) + oy < SCR_H - 26 - 20) ev_want = 1;
     {
         int j, ne = home_nev(), ch = HROW_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         for (j = 0; j < ne; j++) {
             int y = HEV_Y(j) + oy, r = 2 + j, kind = ev_state > 0 ? ev_kind[j] : EVK_NONE;
             if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
-            if (ev_state == 0 && !ev_want && y < SCR_H - 26 - 20) ev_want = 1;
             int cw = kind == EVK_FEAT ? HROW_CW : HEV_CW, n = ev_items(j);
             gfx_clip(0, 44, W, SCR_H - 26 - 44);
             row_title_pair(MX, y - 24, T("Eventos"));
@@ -2684,32 +2695,23 @@ static void load_strip(int k) {
     LOG("tira %s (id %lu): %d directos", cats[k], id, hstrip[k].n);
 }
 static void load_events(void) {
-    char err[220] = ""; int r, f = 0;
+    char err[220] = ""; int r;
     ui_backdrop_suspend(1);
     sui_busy("KickWii", T("Cargando eventos..."));
     BUSY(r = kw_events(&ev_live, err, sizeof err));
     if (r < 0) { dlog("eventos: %s", err); klist_clear(&ev_live); }
     { klist_t *L = &ev_live; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) L->v[o] = L->v[i]; o++; } L->n = o; }
     klist_clear(&ev_feat);
-    if (!ev_live.n) {   /* sin eventos: destacados de la portada de Kick en la misma tira */
-        char e2[220] = "";
-        BUSY(f = kw_featured(&ev_feat, e2, sizeof e2));
-        if (f < 0) { dlog("destacados: %s", e2); klist_clear(&ev_feat); }
-        else {
-            klist_t *L = &ev_feat; int i, o = 0;
-            for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) L->v[o] = L->v[i]; o++; }
-            L->n = o < STRIP_N ? o : STRIP_N;
-        }
-    }
     sui_busy_end();
     ui_backdrop_suspend(0);
     ev_n = 0;
     if (ev_live.n) ev_kind[ev_n++] = EVK_LIVE;
-    else if (ev_feat.n) ev_kind[ev_n++] = EVK_FEAT;
-    if (!ev_n) { ev_state = -1; ev_n = 1; ev_kind[0] = EVK_NONE; }
-    else ev_state = 1;
+    ev_state = r < 0 && !ev_n ? -1 : 1;   /* listo (con o sin tira); -1: fallo, tampoco hay tira */
+    /* si la fila de eventos no existe, el foco y el scroll pasan a la fila valida mas cercana */
+    if (!home_row_ok(home_row)) { int n = home_row_step(home_row, 1); home_row = home_row_ok(n) ? n : home_row_step(home_row, -1); if (!home_row_ok(home_row)) home_row = 0; }
+    if (!home_row_ok(home_srow)) { int n = home_row_step(home_srow, 1); home_srow = home_row_ok(n) ? n : home_row_step(home_srow, -1); if (!home_row_ok(home_srow)) home_srow = 0; }
     ev_sel[0] = 0; hsc[2] = hsc_t[2] = 0;
-    dlog("tira Eventos: %d tarjetas de eventos, %d destacados de reemplazo", ev_live.n, ev_feat.n);
+    dlog("tira Eventos: %d tarjetas (%s)", ev_live.n, ev_n ? "visible" : "oculta: no hay eventos especiales");
 }
 /* cada tarjeta ya es un directo/canal concreto: se abre directo, sin otro pedido */
 static void open_event(int j, int i) {
@@ -2997,7 +2999,7 @@ int main(int argc, char **argv) {
 #ifdef KTV_DEMO
             { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x ayuda_x0=%d", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d, ui_hint_x0); lr = home_row; lh = h_act; } }
 #endif
-            if (ev_want) { ev_want = 0; if (ev_state == 0 && home_nev()) { load_events(); continue; } }
+            if (ev_want) { ev_want = 0; if (ev_state == 0 && !active_category.id) { load_events(); continue; } }
             if (strip_want >= 0) { int k = strip_want; strip_want = -1; if (k < home_nstrips()) load_strip(k); continue; }
             if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { if (in_ptr.virt) in_ptr.valid = 0; }
             if (!home_row_ok(home_row)) home_row = 0;

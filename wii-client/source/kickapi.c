@@ -895,11 +895,13 @@ static int ev_lang_ok(const char *e) {
     }
     return 0;
 }
+/* imagen del evento achicada por el resizer de Kick (content.kick.com/cdn-cgi/image): JPEG de 256 px de
+ * ancho (16:9 -> 256x144, ~150 KB en RAM una vez decodificada) en vez del original de hasta 3840x2160 */
 static void ev_banner(const char *url, char *out, int sz) {
     static const char host[] = "https://content.kick.com/";
     out[0] = 0;
-    if (!strncmp(url, host, sizeof host - 1) && !strstr(url, "/cdn-cgi/"))
-        snprintf(out, sz, "%scdn-cgi/image/width=400,format=jpeg/%s", host, url + sizeof host - 1);
+    if (!strncmp(url, host, sizeof host - 1) && !strstr(url, "/cdn-cgi/") && strlen(url) < 200)
+        snprintf(out, sz, "%scdn-cgi/image/width=256,format=jpeg/%s", host, url + sizeof host - 1);
 }
 /* inserta ordenado; los del idioma elegido siempre antes que los demas */
 static void ev_insert(kevlist_t *L, int *lm, const kevent_t *ev, int match, int (*before)(const kevent_t *, const kevent_t *)) {
@@ -977,8 +979,29 @@ static int ev_parse(const char *e, kevent_t *ev) {
     if (!ev->id[0] || !ev->title[0] || !valid_slug(ev->org)) return 0;
     jcopy(e, "start_time", ev->start, sizeof ev->start);
     ev->views = (int)jnum(jget(e, "view_count"));
-    jcopy(jget(e, "assets"), "banner", b, 160); ev_banner(b, ev->banner, sizeof ev->banner);
+    /* imagen propia del evento (su arte, tal cual): promo 16:9, si no el fondo, si no el banner ancho */
+    { static const char *const k[] = { "promo_banner", "background", "banner" }; const char *as = jget(e, "assets");
+      for (int i = 0; i < 3 && !ev->banner[0]; i++) { b[0] = 0; jcopy(as, k[i], b, 200); ev_banner(b, ev->banner, sizeof ev->banner); } }
+#ifdef TEST_NO_EVENT_ART
+    ev->banner[0] = 0;   /* SOLO prueba en Dolphin: evento sin imagen -> banner del canal */
+#endif
     return 1;
+}
+/* evento sin imagen propia: el banner del canal (kick.com/api/v2/channels/<slug>, banner_image), como en la
+ * pagina del canal; como mucho EV_CHAN_MAX pedidos por carga */
+#define EV_CHAN_MAX 4
+static int ev_chan_req = 0;
+static void ev_channel_banner(const char *slug, char *out, int sz) {
+    char url[160], e2[160]; sh_resp_t r;
+    if (ev_chan_req >= EV_CHAN_MAX || !valid_slug(slug)) return;
+    ev_chan_req++;
+    snprintf(url, sizeof url, "https://kick.com/api/v2/channels/%s", slug);
+    if (kget(url, &r, e2, sizeof e2)) {
+        kstream_t *c = calloc(1, sizeof *c); char pu[16];
+        if (c && kick_parse_channel(r.data, c, pu, sizeof pu) >= 0 && !strncmp(c->banner, "https://", 8)) snprintf(out, sz, "%s", c->banner);
+        free(c);
+    }
+    sh_resp_free(&r);
 }
 /* agrega la tarjeta de un evento (un directo concreto); 1 si se agrego */
 static int ev_card(klist_t *out, const kevent_t *ev) {
@@ -999,7 +1022,8 @@ static int ev_card(klist_t *out, const kevent_t *ev) {
     kstream_t *s = klist_add(out); if (!s) return 0;
     *s = tmp;
     snprintf(s->bio, sizeof s->bio, "%s", ev->title);
-    snprintf(s->banner, sizeof s->banner, "%s", ev->banner);
+    snprintf(s->banner, sizeof s->banner, "%s", ev->banner);   /* imagen de la tarjeta: la del evento... */
+    if (!s->banner[0]) ev_channel_banner(s->slug, s->banner, sizeof s->banner);   /* ...o el banner del canal */
     snprintf(s->cat, sizeof s->cat, "%s", ev->cat);
     s->verified = ev->featured;
     kstream_style(s);
@@ -1009,6 +1033,7 @@ int kw_events(klist_t *out, char *err, int esz) {
     sh_resp_t r; const char *arr, *e; int lml = 0, lmp = 0, i, nf = 0;
     char url[160];
     kevlist_t *cl = calloc(3, sizeof(kevlist_t));   /* candidatos (en vivo, proximos, destacado): ~18 KB, solo mientras carga */
+    ev_chan_req = 0;
     if (!cl) { snprintf(err, esz, "%s", T("Sin memoria al cargar directos.")); return -1; }
     kevlist_t *cp = cl + 1, *cf = cl + 2;
 #ifdef TEST_NO_EVENTS
@@ -1021,13 +1046,17 @@ int kw_events(klist_t *out, char *err, int esz) {
     if (k_lang == 1) snprintf(url, sizeof url, "https://web.kick.com/api/v1/events/featured");
     else snprintf(url, sizeof url, "https://web.kick.com/api/v1/events/featured?language=%s", k_langs[k_lang]);
 #endif
+#ifdef TEST_NO_SPECIALS
+    memset(&r, 0, sizeof r); if (0) {
+#else
     if (kget(url, &r, err, esz)) {
+#endif
         const char *d = jpath(jws(r.data), "data"); d = d ? jws(d) : NULL;
         if (d && *d == '[') { for (e = jarr_first(d); e && cf->n < 3; e = jarr_next(e)) if (ev_parse(e, &cf->v[cf->n])) cf->v[cf->n++].featured = 1; }
         else if (d && *d == '{') { const char *x = jget(d, "event"); if (ev_parse(x && *jws(x) == '{' ? jws(x) : d, &cf->v[0])) { cf->v[0].featured = 1; cf->n = 1; } }
     }
     sh_resp_free(&r);
-    /* 2) todos los eventos en vivo y proximos */
+    /* 2) eventos especiales en vivo y proximos (categoria Special Events; los demas eventos no van) */
     if (!kget("https://web.kick.com/api/v1/events/browse", &r, err, esz)) {
         sh_resp_free(&r);
         for (i = 0; i < cf->n; i++) nf += ev_card(out, &cf->v[i]);
@@ -1037,7 +1066,10 @@ int kw_events(klist_t *out, char *err, int esz) {
     if (!arr) { snprintf(err, esz, "%s", T("Respuesta inesperada (no es JSON).")); sh_resp_free(&r); free(cl); return -1; }
     for (e = jarr_first(arr); e; e = jarr_next(e)) {
         kevent_t ev;
-        if (!ev_parse(e, &ev)) continue;
+        if (!ev_parse(e, &ev) || !ev.special) continue;   /* solo eventos especiales (categoria Special Events) */
+#ifdef TEST_NO_SPECIALS
+        continue;   /* SOLO prueba en Dolphin: dia sin eventos especiales (la tira no debe aparecer) */
+#endif
         int dup = 0; for (i = 0; i < cf->n; i++) if (!strcmp(cf->v[i].id, ev.id)) dup = 1;
         if (dup) continue;
         int m = ev_lang_ok(e);
@@ -1048,11 +1080,11 @@ int kw_events(klist_t *out, char *err, int esz) {
     /* con pocos del idioma elegido se completa con los de otros idiomas; con 3 o mas, solo los del idioma */
     if (lml >= 3) cl->n = lml;
     if (lmp >= 3) cp->n = lmp;
-    /* una sola tira: destacado de Kick, despues en vivo (un directo por evento) y despues proximos */
+    /* una sola tira: destacado de Kick, despues especiales en vivo (un directo por evento) y despues proximos */
     for (i = 0; i < cf->n; i++) nf += ev_card(out, &cf->v[i]);
     for (i = 0; i < cl->n && i < KEV_LIVE_TRY; i++) ev_card(out, &cl->v[i]);
     for (i = 0; i < cp->n; i++) ev_card(out, &cp->v[i]);
-    dlog("eventos: destacado de Kick %d (tarjetas %d), en vivo %d, proximos %d -> %d tarjetas", cf->n, nf, cl->n, cp->n, out->n);
+    dlog("eventos especiales: destacado de Kick %d (tarjetas %d), en vivo %d, proximos %d -> %d tarjetas", cf->n, nf, cl->n, cp->n, out->n);
     free(cl);
     return out->n;
 }
