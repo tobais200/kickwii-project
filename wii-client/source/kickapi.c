@@ -895,13 +895,14 @@ static int ev_lang_ok(const char *e) {
     }
     return 0;
 }
-/* imagen del evento achicada por el resizer de Kick (content.kick.com/cdn-cgi/image): JPEG de 384 px de
- * ancho (16:9 -> 384x216, ~330 KB en RAM una vez decodificada) en vez del original de hasta 3840x2160 */
-static void ev_banner(const char *url, char *out, int sz) {
+/* imagen del evento achicada por el resizer de Kick (content.kick.com/cdn-cgi/image) en vez del original de
+ * hasta 3840x2160: el banner ancho (1620x328) a 640 px -> 640x130 (~330 KB en RAM); el arte 16:9 a 480 px ->
+ * 480x270 (~500 KB) */
+static void ev_banner(const char *url, int width, char *out, int sz) {
     static const char host[] = "https://content.kick.com/";
     out[0] = 0;
     if (!strncmp(url, host, sizeof host - 1) && !strstr(url, "/cdn-cgi/") && strlen(url) < 200)
-        snprintf(out, sz, "%scdn-cgi/image/width=384,format=jpeg/%s", host, url + sizeof host - 1);
+        snprintf(out, sz, "%scdn-cgi/image/width=%d,format=jpeg/%s", host, width, url + sizeof host - 1);
 }
 /* inserta ordenado; los del idioma elegido siempre antes que los demas */
 static void ev_insert(kevlist_t *L, int *lm, const kevent_t *ev, int match, int (*before)(const kevent_t *, const kevent_t *)) {
@@ -979,9 +980,9 @@ static int ev_parse(const char *e, kevent_t *ev) {
     if (!ev->id[0] || !ev->title[0] || !valid_slug(ev->org)) return 0;
     jcopy(e, "start_time", ev->start, sizeof ev->start);
     ev->views = (int)jnum(jget(e, "view_count"));
-    /* imagen propia del evento (su arte, tal cual): promo 16:9, si no el fondo, si no el banner ancho */
-    { static const char *const k[] = { "promo_banner", "background", "banner" }; const char *as = jget(e, "assets");
-      for (int i = 0; i < 3 && !ev->banner[0]; i++) { b[0] = 0; jcopy(as, k[i], b, 200); ev_banner(b, ev->banner, sizeof ev->banner); } }
+    /* imagen propia del evento: el banner ancho (va con la tarjeta larga), si no el arte 16:9, si no el fondo */
+    { static const char *const k[] = { "banner", "promo_banner", "background" }; const char *as = jget(e, "assets");
+      for (int i = 0; i < 3 && !ev->banner[0]; i++) { b[0] = 0; jcopy(as, k[i], b, 200); ev_banner(b, i ? 480 : 640, ev->banner, sizeof ev->banner); } }
 #ifdef TEST_NO_EVENT_ART
     ev->banner[0] = 0;   /* SOLO prueba en Dolphin: evento sin imagen -> banner del canal */
 #endif

@@ -844,8 +844,8 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HROW_GAP 12
 #define HROW0_Y 324
 #define HROW1_Y (HROW0_Y + HROW_CH + 56)
-#define HEV_CW (gfx_widescreen() ? 360 : 300)   /* tarjeta de evento: banner 16:9 grande (~2,4 tarjetas normales) */
-#define HEV_CH (HEV_CW * 9 / 16)
+#define HEV_CW (gfx_widescreen() ? 600 : 470)   /* tarjeta de evento: banner largo ~2,9:1, una por vez (paginas) */
+#define HEV_CH (HEV_CW * 10 / 29)
 #define HEV_Y(j) (HROW1_Y + HCAT_CH + 56 + (j) * (HEV_CH + 56))
 #define HSTRIP_Y(k) (HEV_Y(home_nev()) + (k) * 140)
 /* filas validas del Inicio */
@@ -868,43 +868,44 @@ static void fmt_until(const char *start, char *o, int sz) {
     else if (mins < 48 * 60) snprintf(o, sz, T("En %d h"), (int)(mins / 60));
     else snprintf(o, sz, T("En %d d"), (int)(mins / 1440));
 }
-/* imagen entera dentro de w x h (sin recortar: el arte del evento se ve completo), centrada sobre un fondo */
-static void blit_contain(const kimg_t *im, int x, int y, int w, int h, int r, u32 bg) {
-    gfx_rrect(x, y, w, h, r, bg, 255);
-    if (!im || !im->px || im->w <= 0 || im->h <= 0) return;
-    int dw = w, dh = (int)((long long)im->h * w / im->w);
-    if (dh > h) { dh = h; dw = (int)((long long)im->w * h / im->h); }
-    if (dw < 1 || dh < 1) return;
-    gfx_blit_scaled_round(im->px, im->w, im->h, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, dw == w && dh == h ? r : 0);
-}
-/* tarjeta de evento especial = UN directo/canal concreto, grande tipo banner (16:9, ~2,4 tarjetas normales de
- * ancho): la imagen propia del evento (o, si no tiene, el banner del canal) llena la tarjeta; si su proporcion es
- * parecida (hasta ~12%) se recorta apenas, si es muy distinta se ve entera con franjas. Sin ninguna: la miniatura
- * del directo y si no un marcador con el avatar. Arriba EN VIVO + espectadores o "En 4 h"; abajo, sobre un
- * degradado, avatar + nombre del streamer bien grande y el titulo. */
+/* tarjeta de evento especial = UN directo/canal concreto, banner largo (~2,9:1, casi todo el ancho). Imagen:
+ * - mas ancha que la tarjeta (el banner del evento, 1620x328): entera arriba a todo el ancho y, debajo, la misma
+ *   imagen agrandada y oscurecida de fondo, donde va el texto (no se recorta ni tapa el arte);
+ * - de proporcion parecida (banner del canal) o mas alta (arte 16:9): llena la tarjeta recortando al centro.
+ * Sin imagen: la miniatura del directo y si no un marcador con el avatar. Abajo, sobre oscuro: avatar, nombre del
+ * streamer grande, titulo y EN VIVO + espectadores o "En 4 h". */
 static int event_card(const kstream_t *s, int x, int y, int w, int h, int focus) {
-    int hov = ui_hover(x, y, w, h);
+    int hov = ui_hover(x, y, w, h), band = 0;
     gfx_rrect(x, y, w, h, 8, C_PANEL, 255);
     const kimg_t *art = s->banner[0] ? thumb_get(s->banner) : NULL;
+    if (art && (!art->px || art->w <= 0 || art->h <= 0)) art = NULL;
     const kimg_t *th = !art && s->thumb[0] ? thumb_get(s->thumb) : NULL;
-    if (art && art->px && art->w > 0 && art->h > 0) {
-        long long a = (long long)art->w * h, c = (long long)art->h * w;   /* proporcion imagen vs tarjeta */
-        if (a * 100 <= c * 112 && c * 100 <= a * 112) blit_cover(art, x, y, w, h, 8);
-        else blit_contain(art, x, y, w, h, 8, gfx_mix(s->color, C_BG, 200));
+    if (art) {
+        int dh = (int)((long long)art->h * w / art->w);   /* alto de la imagen entera a todo el ancho */
+        if ((long long)art->w * h * 100 > (long long)art->h * w * 125 && dh <= h - 56) {
+            blit_cover(art, x, y, w, h, 8);
+            gfx_rrect(x, y, w, h, 8, 0x000000, 205);
+            gfx_blit_scaled_round(art->px, art->w, art->h, x, y, w, dh, 0);
+            band = h - dh;
+        } else blit_cover(art, x, y, w, h, 8);
     } else if (th) blit_cover(th, x, y, w, h, 8);
-    else { gfx_rrect(x, y, w, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + w / 2 - 28, y + h / 2 - 40, 56, 0); }
-    if (s->live) { int lw = live_badge(x + 8, y + 8); view_badge(x + 8 + lw + 6, y + 8, s->viewers); }
-    else {
-        char t[48]; fmt_until(s->start, t, sizeof t);
-        if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; gfx_rrect(x + 8, y + 8, pw, 18, 4, 0x000000, 210); gfx_rframe(x + 8, y + 8, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, x + 15, y + 9, t, C_ACCENT); }
+    else { gfx_rrect(x, y, w, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + w / 2 - 24, y + 10, 48, 0); }
+    if (!band) { gfx_vgrad_a(x, y + h - 80, w, 24, 0x000000, 0, 150); gfx_vgrad_a(x, y + h - 56, w, 56, 0x000000, 150, 225); }
+    /* fila de abajo: avatar | nombre (grande) + titulo | EN VIVO / En X d */
+    int by = y + h - 50, bw = 0;
+    char t[48] = "";
+    if (!s->live) fmt_until(s->start, t, sizeof t);
+    avatar(s, s->avatar, x + 10, by, 40, 0);
+    int rx = x + w - 10;
+    if (s->live) {
+        char v[24]; fmt_k(s->viewers, v, sizeof v);
+        int vw = gfx_text_w(&font_small, v) + 24, lw = gfx_text_w(&font_small, T("EN VIVO")) + 14;
+        rx -= vw; view_badge(rx, by + 4, s->viewers); rx -= lw + 6; live_badge(rx, by + 4); bw = x + w - 10 - rx;
     }
-    int gh = 62, ty = y + h - gh;
-    gfx_vgrad_a(x, ty - 18, w, 18, 0x000000, 0, 150);
-    gfx_vgrad_a(x, ty, w, gh, 0x000000, 150, 225);
-    avatar(s, s->avatar, x + 10, y + h - 50, 40, 0);
-    int tx = x + 58, tw = w - 68;
-    gfx_text_fit(&font_bold, tx, y + h - 50, s->name, C_TEXT, tw);
-    gfx_text_fit(&font_small, tx, y + h - 24, s->title, 0xd8d8d8, tw);
+    else if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; rx -= pw; gfx_rrect(rx, by + 4, pw, 18, 4, 0x000000, 210); gfx_rframe(rx, by + 4, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, rx + 7, by + 5, t, C_ACCENT); bw = pw; }
+    int tx = x + 58, tw = w - 68 - (bw ? bw + 10 : 0);
+    gfx_text_fit(&font_bold, tx, by, s->name, C_TEXT, tw);
+    gfx_text_fit(&font_small, tx, by + 26, s->title, 0xd8d8d8, w - 68);
     if (focus || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
     return hov;
 }
@@ -1062,11 +1063,15 @@ static void draw_home(void) {
                         char line[200];   /* debajo: el evento (en vivo) o la categoria (proximo, el titulo ya esta en la tarjeta) */
                         if (ev->live || !ev->cat[0]) snprintf(line, sizeof line, "%s", ev->bio); else snprintf(line, sizeof line, "%s", ev->cat);
                         hov = event_card(ev, x, y, cw, ch, foc);
-                        gfx_text_fit(&font_small, x, y + ch + 4, line, foc || hov ? C_TEXT : C_DIM, cw);
+                        gfx_text_fit(&font_small, x, y + ch + 4, line, foc || hov ? C_TEXT : C_DIM, cw - (n > 1 ? n * 14 + 8 : 0));
                     }
                     if (hov && pin) { ev_sel[j] = i; home_row = r; }
                     if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_EVENT; h_arg = j * 100 + i; }
                 }
+            }
+            if (n > 1 && kind != EVK_FEAT) {   /* puntitos de pagina: cual evento esta elegido */
+                int dx = MX + cw - n * 14 + 4, dy = y + ch + 11;
+                for (i = 0; i < n; i++) gfx_circle(dx + i * 14, dy, i == ev_sel[j] ? 4 : 3, i == ev_sel[j] ? C_ACCENT : C_FAINT, 255);
             }
             gfx_noclip();
             row_edge(&hsc_t[r], y, ch, n * (cw + HROW_GAP) + 16, view);

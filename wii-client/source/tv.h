@@ -212,7 +212,7 @@ int  kw_search(const char *q, klist_t *out, char *err, int esz);
  * es proximo), bio = titulo del evento, banner = banner del evento (JPEG de 400 px), start = inicio (UTC),
  * verified = 1 si es el destacado de Kick. */
 #define KEV_MAX 12
-#define KEV_OUT 8         /* tarjetas en la tira */
+#define KEV_OUT 6         /* tarjetas en la tira */
 #define KEV_LIVE_TRY 8    /* eventos en vivo a consultar (1 pedido cada uno) */
 enum { KEV_LIVE = 1, KEV_PRE = 2 };
 typedef struct {
