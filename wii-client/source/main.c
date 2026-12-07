@@ -48,7 +48,7 @@ static int chat_write_pressed,watch_social_pressed;
 
 enum { SCR_HOME = 0, SCR_SEARCH, SCR_CHAN, SCR_WATCH, SCR_BROWSE, SCR_CLIPS, SCR_VODS, SCR_LIVE, SCR_FOLLOW };
 static int screen = SCR_HOME, prev_screen = SCR_HOME;
-static int fat_ok = 0, quit = 0;
+static int fat_ok = 0, nand_ok = 0, quit = 0;
 
 static klist_t live;                 /* feed en vivo */
 static char live_after[160] = "";
@@ -67,9 +67,9 @@ static void strips_reset(void) { int k; for (k = 0; k < NSTRIP; k++) { klist_cle
  * si una no tiene eventos, la reemplazan los destacados de la portada de Kick. Se piden al entrar en pantalla. */
 #define NEV 2
 enum { EVK_NONE = 0, EVK_LIVE, EVK_PRE, EVK_FEAT };
-static kevlist_t ev_live, ev_pre; static klist_t ev_feat;
+static klist_t ev_live, ev_pre, ev_feat;   /* un directo concreto por tarjeta (ver kw_events) */
 static int ev_state = 0, ev_n = 0, ev_kind[NEV], ev_sel[NEV], ev_want = 0;   /* ev_state: 0 sin pedir, 1 listo, -1 error */
-static void events_reset(void) { ev_live.n = ev_pre.n = 0; klist_clear(&ev_feat); ev_state = 0; ev_n = 0; ev_sel[0] = ev_sel[1] = 0; ev_want = 0; }
+static void events_reset(void) { klist_clear(&ev_live); klist_clear(&ev_pre); klist_clear(&ev_feat); ev_state = 0; ev_n = 0; ev_sel[0] = ev_sel[1] = 0; ev_want = 0; }
 static int ev_items(int j) { if (ev_state <= 0 || j >= ev_n) return 0; return ev_kind[j] == EVK_LIVE ? ev_live.n : ev_kind[j] == EVK_PRE ? ev_pre.n : ev_kind[j] == EVK_FEAT ? ev_feat.n : 0; }
 static int bsel=0,b_act=0,rec_pick=-1,watch_details=1;
 static u64 layout_grace = 0;
@@ -867,24 +867,25 @@ static void fmt_until(const char *start, char *o, int sz) {
     else if (mins < 48 * 60) snprintf(o, sz, T("En %d h"), (int)(mins / 60));
     else snprintf(o, sz, T("En %d d"), (int)(mins / 1440));
 }
-static int small_pill(int x, int y, const char *t) {
-    int w = gfx_text_w(&font_small, t) + 14;
-    gfx_rrect(x, y, w, 18, 4, 0x000000, 210);
-    gfx_text(&font_small, x + 7, y + 1, t, C_TEXT);
-    return w;
-}
-/* tarjeta de evento: banner del evento (o su color y el titulo), EN VIVO + cantidad de directos o cuando empieza */
-static int event_card(const kevent_t *ev, int x, int y, int w, int h, int focus) {
-    int hov = ui_hover(x, y, w, h);
-    const kimg_t *im = ev->banner[0] ? thumb_get(ev->banner) : NULL;
-    if (im) blit_cover(im, x, y, w, h, 8);
+/* tarjeta de evento = UN directo concreto: a la izquierda la miniatura del directo (o el banner del evento si
+ * todavia no empezo); a la derecha avatar + nombre del streamer bien grande, el titulo y EN VIVO + espectadores
+ * o cuanto falta ("En 4 h"). */
+static int event_card(const kstream_t *s, int x, int y, int w, int h, int focus) {
+    int hov = ui_hover(x, y, w, h), iw0 = HROW_CW;
+    gfx_rrect(x, y, w, h, 8, C_PANEL, 255);
+    const char *img = s->live ? s->thumb : s->banner;
+    const kimg_t *im = img[0] ? thumb_get(img) : NULL;
+    if (im) blit_cover(im, x, y, iw0, h, 8);
+    else { gfx_rrect(x, y, iw0, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + iw0 / 2 - 22, y + h / 2 - 22, 44, 0); }
+    int x0 = x + iw0 + 10, iw = w - iw0 - 18;
+    avatar(s, s->avatar, x0, y + 7, 26, 0);
+    gfx_text_fit(&font_bold, x0 + 32, y + 8, s->name, C_TEXT, iw - 32);
+    gfx_text_fit(&font_small, x0, y + 38, s->title, C_DIM, iw);
+    if (s->live) { int lw = live_badge(x0, y + h - 24); view_badge(x0 + lw + 6, y + h - 24, s->viewers); }
     else {
-        gfx_rrect(x, y, w, h, 8, gfx_mix(ev->color, C_BG, 150), 255);
-        gfx_text_fit(&font_bold, x + 12, y + h - 30, ev->title, C_TEXT, w - 24);
+        char t[48]; fmt_until(s->start, t, sizeof t);
+        if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; gfx_rrect(x0, y + h - 24, pw, 18, 4, 0x000000, 210); gfx_rframe(x0, y + h - 24, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, x0 + 7, y + h - 23, t, C_ACCENT); }
     }
-    char t[48];
-    if (ev->phase == KEV_LIVE) { int lw = live_badge(x + 8, y + 8); snprintf(t, sizeof t, T("%d directos"), ev->nlive); small_pill(x + 8 + lw + 6, y + 8, t); }
-    else { fmt_until(ev->start, t, sizeof t); if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; gfx_rrect(x + 8, y + 8, pw, 18, 4, 0x000000, 210); gfx_rframe(x + 8, y + 8, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, x + 15, y + 9, t, C_ACCENT); } }
     if (focus || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
     return hov;
 }
@@ -1038,8 +1039,9 @@ static void draw_home(void) {
                         hov = wide_card(s, x, y, cw, ch, foc, 1);
                         gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
                     } else {
-                        const kevent_t *ev = kind == EVK_LIVE ? &ev_live.v[i] : &ev_pre.v[i];
-                        char line[160]; snprintf(line, sizeof line, "%s  \xc2\xb7  %s", ev->title, ev->org);
+                        const kstream_t *ev = kind == EVK_LIVE ? &ev_live.v[i] : &ev_pre.v[i];
+                        char line[200];   /* debajo: el evento (en vivo) o la categoria (proximo, el titulo ya esta en la tarjeta) */
+                        if (ev->live || !ev->cat[0]) snprintf(line, sizeof line, "%s", ev->bio); else snprintf(line, sizeof line, "%s", ev->cat);
                         hov = event_card(ev, x, y, cw, ch, foc);
                         gfx_text_fit(&font_small, x, y + ch + 4, line, foc || hov ? C_TEXT : C_DIM, cw);
                     }
@@ -2605,6 +2607,7 @@ static void demo_load(void) {
     }
     fclose(f); dlog("guion: %d ordenes", ndg);
 }
+static int demo_ro = 0;
 static u32 demo_tick(void) {
     u32 b = 0; double now = ticks_to_millisecs(gettime() - dg_t0) / 1000.0;
     while (idg < ndg && dg[idg].t <= now) {
@@ -2622,8 +2625,15 @@ static u32 demo_tick(void) {
         else if (!strcmp(c, "vivo")) { int k = atoi(a); if (k >= 0 && k < live.n) { kstream_t r = live.v[k]; open_channel(&r, r.slug); if (chan.live > 0) start_watch(); } }
         else if (!strcmp(c, "vod")) { int k = atoi(a); if (k >= 0 && k < vods.n) start_vod(k); else dlog("guion: sin VOD %d (n=%d)", k, vods.n); }
         else if (!strcmp(c, "inicio")) { screen = SCR_HOME; home_row = home_srow = 0; nav_focus = -1; }
+        else if (!strcmp(c, "fav") && demo_ro) dlog("guion: fav %s ya guardado=%d (no se cambia)", a, social_favorite(a));
         else if (!strcmp(c, "fav")) { int ok = social_toggle_favorite(a); dlog("guion: fav %s -> %d, guardado=%d", a, ok, social_favorite(a)); fol_loaded = 0; }
         else if (!strcmp(c, "seguidos")) { screen = SCR_FOLLOW; nav_focus = -1; }
+        /* prueba de guardado (NAND): "unavez" = solo en el primer arranque se cambian aspecto/idiomas/favorito */
+        else if (!strcmp(c, "unavez")) { char b[8]; demo_ro = sh_cfg_read("prueba.txt", b, sizeof b); if (!demo_ro) sh_cfg_write("prueba.txt", "1"); }
+        else if (demo_ro && (!strcmp(c, "aspecto") || !strcmp(c, "uilang") || !strcmp(c, "lang") || !strcmp(c, "fav"))) ;
+        else if (!strcmp(c, "aspecto")) { gfx_set_aspect(dg[idg].x); cfg_save(); dlog("guion: aspecto %d", dg[idg].x); }
+        else if (!strcmp(c, "uilang")) { i18n_set(dg[idg].x); ui_lang_explicit = 1; cfg_save(); thumbs_flush(); }
+        else if (!strcmp(c, "lang")) next_language();
         else if (!strcmp(c, "acerca")) sui_text_view(T("Acerca de"), T("A/B: volver"), about_text());   /* captura de Acerca de */
         else if (!strcmp(c, "buscar")) {
             char err[220] = ""; snprintf(search_q, sizeof(search_q), "%s", a);
@@ -2679,7 +2689,8 @@ static void load_events(void) {
     ui_backdrop_suspend(1);
     sui_busy("KickWii", T("Cargando eventos..."));
     BUSY(r = kw_events(&ev_live, &ev_pre, err, sizeof err));
-    if (r < 0) { dlog("eventos: %s", err); ev_live.n = ev_pre.n = 0; }
+    if (r < 0) { dlog("eventos: %s", err); klist_clear(&ev_live); klist_clear(&ev_pre); }
+    { klist_t *L = &ev_live; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) L->v[o] = L->v[i]; o++; } L->n = o; }
     klist_clear(&ev_feat);
     if (!ev_live.n || !ev_pre.n) {   /* falta una tira: destacados de la portada de Kick */
         char e2[220] = "";
@@ -2702,25 +2713,14 @@ static void load_events(void) {
     ev_sel[0] = ev_sel[1] = 0; hsc[2] = hsc_t[2] = hsc[3] = hsc_t[3] = 0;
     dlog("eventos: %d en vivo, %d proximos, %d destacados (tiras %d)", ev_live.n, ev_pre.n, ev_feat.n, ev_state > 0 ? ev_n : 0);
 }
-/* evento en vivo: el directo con mas espectadores del evento; proximo (o sin directos): el canal del organizador */
+/* cada tarjeta ya es un directo/canal concreto: se abre directo, sin otro pedido */
 static void open_event(int j, int i) {
     if (j >= ev_n || i >= ev_items(j)) return;
     ev_sel[j] = i;
-    if (ev_kind[j] == EVK_FEAT) { kstream_t r = ev_feat.v[i]; open_channel(&r, r.slug); return; }
-    kevent_t ev = ev_kind[j] == EVK_LIVE ? ev_live.v[i] : ev_pre.v[i];
-    char slug[48] = "", err[220] = "";
-    if (ev.phase == KEV_LIVE) {
-        int ok;
-        ui_backdrop_suspend(1);
-        sui_busy("KickWii", T("Cargando..."));
-        BUSY(ok = kw_event_top(ev.id, slug, sizeof slug, err, sizeof err));
-        sui_busy_end();
-        ui_backdrop_suspend(0);
-        if (!ok) dlog("evento %s: sin directo (%s)", ev.id, err);
-    }
-    if (!slug[0]) snprintf(slug, sizeof slug, "%s", ev.org);
-    dlog("evento \"%s\" -> canal %s", ev.title, slug);
-    open_channel(NULL, slug);
+    kstream_t r = ev_kind[j] == EVK_FEAT ? ev_feat.v[i] : ev_kind[j] == EVK_LIVE ? ev_live.v[i] : ev_pre.v[i];
+    dlog("evento \"%s\" -> canal %s", r.bio, r.slug);
+    if (ev_kind[j] != EVK_FEAT) { r.bio[0] = 0; r.banner[0] = 0; }   /* eran del evento, no del canal */
+    open_channel(r.live ? &r : NULL, r.slug);
 }
 static int last_px = -1, last_py = -1, last_pv = 0, last_screen = -1;
 static u64 last_full = 0;
@@ -2740,12 +2740,13 @@ int main(int argc, char **argv) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     i18n_init();               /* default: Wii system language; English for any other console language */
     k_lang_default_from_ui();  /* stream-language filter default follows it until the user picks one */
-    if (fat_ok) cfg_load();    /* a language saved on SD/USB overrides the console language */
+    nand_ok = nandfs_init();   /* canal WAD: guardar en la memoria interna si no hay SD ni USB (Wii mini) */
+    if (fat_ok || nand_ok) cfg_load();    /* a language saved on SD/USB overrides the console language */
     t_start = gettime();
     dlog_init(fat_ok);
     guard_init();   /* vigilante del hilo principal (HOME de emergencia, log, corta sockets) */
     dlog("KickWii " TV_VERSION " | IOS %d | pantalla %s | SD %s", IOS_GetVersion(), gfx_widescreen() ? "16:9" : "4:3", fat_ok ? "ok" : "no");
-    dlog("almacenamiento: sd:/ %s, usb:/ %s", fs_dev_mounted("sd:/") ? "montada" : "no", fs_dev_mounted("usb:/") ? "montado" : "no");
+    dlog("almacenamiento: sd:/ %s, usb:/ %s, nand %s", fs_dev_mounted("sd:/") ? "montada" : "no", fs_dev_mounted("usb:/") ? "montado" : "no", nand_ok ? nandfs_dir() : "no"); { extern char nandfs_why[]; dlog("nand: %s", nandfs_why); }
     hw_log_info(dlog);
     {
         extern unsigned char __bss_end[];

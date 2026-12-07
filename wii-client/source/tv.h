@@ -24,6 +24,12 @@
 /* fsguard.c */
 int fs_dev_mounted(const char *path);
 int fs_data_dirs(const char *app, char dirs[2][96], int create);
+/* configuracion/sesion/favoritos: SD, USB y por ultimo la NAND (solo el canal WAD, ver nandfs.c) */
+int fs_cfg_dirs(const char *app, char dirs[3][96], int create);
+/* nandfs.c: canal WAD (Title ID propio); en la NAND solo /title/00010001/<id>/data */
+#define TV_TITLE_ID 0x000100014b434b57ULL
+int nandfs_init(void);
+const char *nandfs_dir(void);
 
 /* ---- text.c ---- */
 int   cp_to_ascii(unsigned cp, char *out);
@@ -196,26 +202,21 @@ int  kw_live(char *after, int asz, klist_t *out, int *more, char *err, int esz);
 int sh_request_bg(const char *url,const char *const *headers,sh_resp_t *r,const volatile int *cancel);
 int kw_category_live(unsigned long id,char *after,int asz,klist_t *out,int *more,char *err,int esz);
 int  kw_search(const char *q, klist_t *out, char *err, int esz);
-/* eventos de Kick (kick.com/events): web.kick.com/api/v1/events/browse, publico y sin login */
+/* eventos de Kick (kick.com/events): web.kick.com/api/v1/events/browse + /v1/events/<id>/streams, publicos y sin login.
+ * Cada tarjeta del Inicio es UN directo concreto: el del organizador del evento si esta en vivo; si no, el de mas
+ * espectadores solo si se destaca claro (si no, el evento se salta). Proximos: el canal del organizador.
+ * En el kstream_t: name/avatar = streamer, title = titulo del directo (o del evento si es proximo),
+ * bio = titulo del evento, banner = banner del evento achicado (JPEG de 400 px), start = inicio (UTC). */
 #define KEV_MAX 12
+#define KEV_LIVE_TRY 8   /* eventos en vivo a consultar (1 pedido cada uno) */
 enum { KEV_LIVE = 1, KEV_PRE = 2 };
 typedef struct {
-    char id[40];          /* id del evento (para pedir sus directos) */
-    char title[96];
-    char org[48];         /* organizador (canal) */
-    char banner[200];     /* banner del evento achicado por el CDN de Kick (JPEG de 400 px) */
-    char start[24];       /* ISO 8601 UTC */
-    char cat[48];
-    int  phase;           /* KEV_LIVE / KEV_PRE */
-    int  nlive;           /* directos del evento ahora */
-    int  views;
-    u32  color;           /* color de la paleta del evento (tarjeta sin banner) */
+    char id[40], title[96], org[48], org_name[48], org_avatar[200], banner[200], start[24], cat[48];
+    unsigned long org_cid;
+    int  phase, nlive, views;
 } kevent_t;
 typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
-/* llena live (en vivo, mas directos primero) y pre (proximos, el mas cercano primero); primero los del idioma elegido */
-int  kw_events(kevlist_t *live, kevlist_t *pre, char *err, int esz);
-/* canal con mas espectadores de un evento en vivo; 1 = ok */
-int  kw_event_top(const char *event_id, char *slug, int ssz, char *err, int esz);
+int  kw_events(klist_t *live, klist_t *pre, char *err, int esz);
 /* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */
 int  kw_featured(klist_t *out, char *err, int esz);
 /* 1 = en vivo, 0 = offline, -1 error */
