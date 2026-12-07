@@ -844,16 +844,17 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HROW_GAP 12
 #define HROW0_Y 324
 #define HROW1_Y (HROW0_Y + HROW_CH + 56)
-#define HEV_Y(j) (HROW1_Y + HCAT_CH + 56 + (j) * 140)
+#define HEV_CW (gfx_widescreen() ? 360 : 300)   /* tarjeta de evento: banner 16:9 grande (~2,4 tarjetas normales) */
+#define HEV_CH (HEV_CW * 9 / 16)
+#define HEV_Y(j) (HROW1_Y + HCAT_CH + 56 + (j) * (HEV_CH + 56))
 #define HSTRIP_Y(k) (HEV_Y(home_nev()) + (k) * 140)
-#define HEV_CW (2 * HROW_CW + HROW_GAP)   /* tarjeta de evento: ancha, como el banner de kick.com/events */
 /* filas validas del Inicio */
 static int home_nev(void) { if (active_category.id || ev_state <= 0) return 0; return ev_n; }   /* sin pedir o sin especiales: no hay fila */
 static int home_nstrips(void) { return active_category.id ? 0 : (ncats < NSTRIP ? ncats : NSTRIP); }
 static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; if (r < 2 + NEV) return r >= 2 && r - 2 < home_nev(); return r - 2 - NEV < home_nstrips(); }
 static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < 2 + NEV + NSTRIP && !home_row_ok(n)) n += dir; return n >= 0 && n < 2 + NEV + NSTRIP ? n : r; }
 /* abajo de cada fila (sin escalar) para que quede entera a la vista al enfocarla */
-static int home_row_bottom(int r) { if (r == 0) return HROW0_Y + HROW_CH + 22; if (r == 1) return HROW1_Y + HCAT_CH + 4; if (r < 2 + NEV) return HEV_Y(r - 2) + HROW_CH + 22; return HSTRIP_Y(r - 2 - NEV) + HROW_CH + 22; }
+static int home_row_bottom(int r) { if (r == 0) return HROW0_Y + HROW_CH + 22; if (r == 1) return HROW1_Y + HCAT_CH + 4; if (r < 2 + NEV) return HEV_Y(r - 2) + HEV_CH + 22; return HSTRIP_Y(r - 2 - NEV) + HROW_CH + 22; }
 /* "En 3 d" / "En 5 h" hasta el inicio de un evento (con el reloj de la Wii ya sincronizado por HTTPS); si no, la fecha */
 static void fmt_until(const char *start, char *o, int sz) {
     int Y, M, D, h, m, s;
@@ -876,27 +877,34 @@ static void blit_contain(const kimg_t *im, int x, int y, int w, int h, int r, u3
     if (dw < 1 || dh < 1) return;
     gfx_blit_scaled_round(im->px, im->w, im->h, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, dw == w && dh == h ? r : 0);
 }
-/* tarjeta de evento especial = UN directo/canal concreto: a la izquierda la imagen propia del evento (o, si no
- * tiene, el banner del canal) completa, sin recortar; si no hay ninguna, la miniatura del directo y si no un
- * marcador con el avatar. A la derecha avatar + nombre del streamer bien grande, el titulo y EN VIVO +
- * espectadores o cuanto falta ("En 4 h"). */
+/* tarjeta de evento especial = UN directo/canal concreto, grande tipo banner (16:9, ~2,4 tarjetas normales de
+ * ancho): la imagen propia del evento (o, si no tiene, el banner del canal) llena la tarjeta; si su proporcion es
+ * parecida (hasta ~12%) se recorta apenas, si es muy distinta se ve entera con franjas. Sin ninguna: la miniatura
+ * del directo y si no un marcador con el avatar. Arriba EN VIVO + espectadores o "En 4 h"; abajo, sobre un
+ * degradado, avatar + nombre del streamer bien grande y el titulo. */
 static int event_card(const kstream_t *s, int x, int y, int w, int h, int focus) {
-    int hov = ui_hover(x, y, w, h), iw0 = HROW_CW;
+    int hov = ui_hover(x, y, w, h);
     gfx_rrect(x, y, w, h, 8, C_PANEL, 255);
     const kimg_t *art = s->banner[0] ? thumb_get(s->banner) : NULL;
     const kimg_t *th = !art && s->thumb[0] ? thumb_get(s->thumb) : NULL;
-    if (art) blit_contain(art, x, y, iw0, h, 8, gfx_mix(s->color, C_BG, 200));
-    else if (th) blit_cover(th, x, y, iw0, h, 8);
-    else { gfx_rrect(x, y, iw0, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + iw0 / 2 - 22, y + h / 2 - 22, 44, 0); }
-    int x0 = x + iw0 + 10, iw = w - iw0 - 18;
-    avatar(s, s->avatar, x0, y + 7, 26, 0);
-    gfx_text_fit(&font_bold, x0 + 32, y + 8, s->name, C_TEXT, iw - 32);
-    gfx_text_fit(&font_small, x0, y + 38, s->title, C_DIM, iw);
-    if (s->live) { int lw = live_badge(x0, y + h - 24); view_badge(x0 + lw + 6, y + h - 24, s->viewers); }
+    if (art && art->px && art->w > 0 && art->h > 0) {
+        long long a = (long long)art->w * h, c = (long long)art->h * w;   /* proporcion imagen vs tarjeta */
+        if (a * 100 <= c * 112 && c * 100 <= a * 112) blit_cover(art, x, y, w, h, 8);
+        else blit_contain(art, x, y, w, h, 8, gfx_mix(s->color, C_BG, 200));
+    } else if (th) blit_cover(th, x, y, w, h, 8);
+    else { gfx_rrect(x, y, w, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + w / 2 - 28, y + h / 2 - 40, 56, 0); }
+    if (s->live) { int lw = live_badge(x + 8, y + 8); view_badge(x + 8 + lw + 6, y + 8, s->viewers); }
     else {
         char t[48]; fmt_until(s->start, t, sizeof t);
-        if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; gfx_rrect(x0, y + h - 24, pw, 18, 4, 0x000000, 210); gfx_rframe(x0, y + h - 24, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, x0 + 7, y + h - 23, t, C_ACCENT); }
+        if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; gfx_rrect(x + 8, y + 8, pw, 18, 4, 0x000000, 210); gfx_rframe(x + 8, y + 8, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, x + 15, y + 9, t, C_ACCENT); }
     }
+    int gh = 62, ty = y + h - gh;
+    gfx_vgrad_a(x, ty - 18, w, 18, 0x000000, 0, 150);
+    gfx_vgrad_a(x, ty, w, gh, 0x000000, 150, 225);
+    avatar(s, s->avatar, x + 10, y + h - 50, 40, 0);
+    int tx = x + 58, tw = w - 68;
+    gfx_text_fit(&font_bold, tx, y + h - 50, s->name, C_TEXT, tw);
+    gfx_text_fit(&font_small, tx, y + h - 24, s->title, 0xd8d8d8, tw);
     if (focus || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
     return hov;
 }
@@ -1021,9 +1029,10 @@ static void draw_home(void) {
         }
     }
     /* tira de eventos especiales (debajo de Categorias); se pide cuando su lugar entra en pantalla */
-    if (ev_state == 0 && !ev_want && !active_category.id && HEV_Y(0) + oy < SCR_H - 26 - 20) ev_want = 1;
+    /* (tambien en cuanto se baja a Categorias, para que la fila ya este cuando se sigue bajando) */
+    if (ev_state == 0 && !ev_want && !active_category.id && (HEV_Y(0) + oy < SCR_H - 26 - 20 || home_row >= 1 || home_srow >= 1)) ev_want = 1;
     {
-        int j, ne = home_nev(), ch = HROW_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        int j, ne = home_nev(), ch = HEV_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         for (j = 0; j < ne; j++) {
             int y = HEV_Y(j) + oy, r = 2 + j, kind = ev_state > 0 ? ev_kind[j] : EVK_NONE;
             if (y > SCR_H - 26 || y + ch + 20 < 44) continue;

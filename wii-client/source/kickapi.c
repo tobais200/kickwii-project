@@ -895,13 +895,13 @@ static int ev_lang_ok(const char *e) {
     }
     return 0;
 }
-/* imagen del evento achicada por el resizer de Kick (content.kick.com/cdn-cgi/image): JPEG de 256 px de
- * ancho (16:9 -> 256x144, ~150 KB en RAM una vez decodificada) en vez del original de hasta 3840x2160 */
+/* imagen del evento achicada por el resizer de Kick (content.kick.com/cdn-cgi/image): JPEG de 384 px de
+ * ancho (16:9 -> 384x216, ~330 KB en RAM una vez decodificada) en vez del original de hasta 3840x2160 */
 static void ev_banner(const char *url, char *out, int sz) {
     static const char host[] = "https://content.kick.com/";
     out[0] = 0;
     if (!strncmp(url, host, sizeof host - 1) && !strstr(url, "/cdn-cgi/") && strlen(url) < 200)
-        snprintf(out, sz, "%scdn-cgi/image/width=256,format=jpeg/%s", host, url + sizeof host - 1);
+        snprintf(out, sz, "%scdn-cgi/image/width=384,format=jpeg/%s", host, url + sizeof host - 1);
 }
 /* inserta ordenado; los del idioma elegido siempre antes que los demas */
 static void ev_insert(kevlist_t *L, int *lm, const kevent_t *ev, int match, int (*before)(const kevent_t *, const kevent_t *)) {
