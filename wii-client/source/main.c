@@ -2313,7 +2313,7 @@ static int watch_frame(int input) {
         if (osd) draw_band();
         if (wait) draw_wait_pill(chatm);
         ui_draw_toast(SCR_H);
-        if (osd && in_ptr.valid) ui_draw_cursor();   /* puntero del reproductor (mismo de siempre, verde Kick) */
+        if (osd && in_ptr.valid) { gfx_noclip(); ui_draw_cursor(); }   /* puntero del reproductor (mismo de siempre, verde Kick) */
         gfx_ui_cache_rows(0, SCR_H);
         fs_last_osd = now;
     }
