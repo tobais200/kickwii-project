@@ -865,8 +865,11 @@ static void fmt_until(const char *start, char *o, int sz) {
     long mins = (t0 - (long)sh_clock_now()) / 60;
     if (mins < 1) mins = 1;
     if (mins < 60) snprintf(o, sz, T("En %d min"), (int)mins);
-    else if (mins < 48 * 60) snprintf(o, sz, T("En %d h"), (int)(mins / 60));
-    else snprintf(o, sz, T("En %d d"), (int)(mins / 1440));
+    else {   /* al mas cercano (10 d 23 h -> "En 11 d"); si redondea a 48 h pasa a dias */
+        long hrs = (mins + 30) / 60, days = (mins + 720) / 1440;
+        if (mins < 48 * 60 && hrs < 48) snprintf(o, sz, T("En %d h"), (int)hrs);
+        else snprintf(o, sz, T("En %d d"), (int)(days < 2 ? 2 : days));
+    }
 }
 /* tarjeta de evento especial = UN directo/canal concreto, banner largo (~2,9:1, casi todo el ancho). Imagen:
  * - mas ancha que la tarjeta (el banner del evento, 1620x328): entera arriba a todo el ancho y, debajo, la misma
@@ -2310,6 +2313,7 @@ static int watch_frame(int input) {
         if (osd) draw_band();
         if (wait) draw_wait_pill(chatm);
         ui_draw_toast(SCR_H);
+        if (osd && in_ptr.valid) ui_draw_cursor();   /* puntero del reproductor (mismo de siempre, verde Kick) */
         gfx_ui_cache_rows(0, SCR_H);
         fs_last_osd = now;
     }
@@ -2320,11 +2324,15 @@ static int watch_frame(int input) {
     int newpic = has && (pic != fs_last_pic || pic->pts != fs_last_pts);
     if (!newpic && !dirty && !anim) return 0;
     if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
-    if (!has) { memset(rowsrc, 2, sizeof(rowsrc)); gfx_composite(NULL, 0, 0, 0, 0, rowsrc); return 1; }
-    if (osd) { memset(rowsrc, 1, SCR_H - BAND_H); memset(rowsrc + SCR_H - BAND_H, 2, BAND_H); }
-    else if (wait) memset(rowsrc, 1, sizeof(rowsrc));   /* lienzo (con el indicador enmascarado) + video */
-    else { memset(rowsrc, 0, sizeof(rowsrc)); gfx_video_mask_clear(); }
-    gfx_composite(pic, 0, 0, SCR_W, SCR_H, rowsrc);
+    if (!has) { memset(rowsrc, 2, sizeof(rowsrc)); gfx_composite(NULL, 0, 0, 0, 0, rowsrc); }
+    else {
+        if (osd) { memset(rowsrc, 1, SCR_H - BAND_H); memset(rowsrc + SCR_H - BAND_H, 2, BAND_H); }
+        else if (wait) memset(rowsrc, 1, sizeof(rowsrc));   /* lienzo (con el indicador enmascarado) + video */
+        else { memset(rowsrc, 0, sizeof(rowsrc)); gfx_video_mask_clear(); }
+        gfx_composite(pic, 0, 0, SCR_W, SCR_H, rowsrc);
+    }
+    /* el video tapa el lienzo: el puntero se vuelve a poner encima (solo con los controles a la vista) */
+    if (osd && in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
     return 1;
 }
 
