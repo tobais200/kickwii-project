@@ -219,9 +219,23 @@ typedef struct {
     char id[40], title[96], org[48], org_name[48], org_avatar[200], banner[200], start[24], cat[48];
     unsigned long org_cid;
     int  phase, nlive, views, special, featured;
+    char promo[200], poster[200], end[24], lang[8];   /* v1.5: arte 16:9 (tarjeta en vivo), poster 3:4 (proximos), fin, idioma */
+    u32  tint;                                        /* palette.accent_promo_poster (0 si no hay) */
+    char desc[200];
 } kevent_t;
+/* datos extra de cada tarjeta de evento (paralelo a ev_live), para el diseno de kick.com/events */
+typedef struct {
+    char desc[200];      /* descripcion del evento (tarjeta de proximo) */
+    char poster[200];    /* poster 3:4 del evento (izquierda de la tarjeta de proximo) */
+    char end[24];        /* fin (UTC) para la etiqueta de fechas */
+    char lang[8];        /* idioma del evento ("es") */
+    u32  tint;
+    int  nch;            /* directos/canales participantes */
+    char av2[200], av3[200];   /* v1.5: avatares de otros canales participantes (superpuestos en la tarjeta en vivo) */
+} kevx_t;
 typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
 int  kw_events(klist_t *out, char *err, int esz);
+extern kevx_t kw_evx[KEV_OUT];   /* paralelo a la lista que devuelve kw_events */
 /* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */
 int  kw_featured(klist_t *out, char *err, int esz);
 /* 1 = en vivo, 0 = offline, -1 error */

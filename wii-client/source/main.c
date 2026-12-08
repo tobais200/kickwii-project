@@ -844,9 +844,11 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HROW_GAP 12
 #define HROW0_Y 324
 #define HROW1_Y (HROW0_Y + HROW_CH + 56)
-#define HEV_CW (gfx_widescreen() ? 600 : 470)   /* tarjeta de evento: banner largo ~2,9:1, una por vez (paginas) */
-#define HEV_CH (HEV_CW * 10 / 29)
-#define HEV_Y(j) (HROW1_Y + HCAT_CH + 56 + (j) * (HEV_CH + 56))
+#define HEV_CW (gfx_widescreen() ? 404 : 384)
+#define HEV_IH (HEV_CW * 10 / 21)          /* alto de la imagen de la tarjeta en vivo (~2,1:1) */
+#define HEV_INFO 62                        /* texto debajo de la imagen en vivo / margen para la etiqueta de fechas */
+#define HEV_CH (HEV_IH + HEV_INFO)
+#define HEV_Y(j) (HROW1_Y + HCAT_CH + 56 + (j) * (HEV_CH + 30))
 #define HSTRIP_Y(k) (HEV_Y(home_nev()) + (k) * 140)
 /* filas validas del Inicio */
 static int home_nev(void) { if (active_category.id || ev_state <= 0) return 0; return ev_n; }   /* sin pedir o sin especiales: no hay fila */
@@ -871,45 +873,201 @@ static void fmt_until(const char *start, char *o, int sz) {
         else snprintf(o, sz, T("En %d d"), (int)(days < 2 ? 2 : days));
     }
 }
-/* tarjeta de evento especial = UN directo/canal concreto, banner largo (~2,9:1, casi todo el ancho). Imagen:
- * - mas ancha que la tarjeta (el banner del evento, 1620x328): entera arriba a todo el ancho y, debajo, la misma
- *   imagen agrandada y oscurecida de fondo, donde va el texto (no se recorta ni tapa el arte);
- * - de proporcion parecida (banner del canal) o mas alta (arte 16:9): llena la tarjeta recortando al centro.
- * Sin imagen: la miniatura del directo y si no un marcador con el avatar. Abajo, sobre oscuro: avatar, nombre del
- * streamer grande, titulo y EN VIVO + espectadores o "En 4 h". */
-static int event_card(const kstream_t *s, int x, int y, int w, int h, int focus) {
-    int hov = ui_hover(x, y, w, h), band = 0;
-    gfx_rrect(x, y, w, h, 8, C_PANEL, 255);
-    const kimg_t *art = s->banner[0] ? thumb_get(s->banner) : NULL;
-    if (art && (!art->px || art->w <= 0 || art->h <= 0)) art = NULL;
-    const kimg_t *th = !art && s->thumb[0] ? thumb_get(s->thumb) : NULL;
-    if (art) {
-        int dh = (int)((long long)art->h * w / art->w);   /* alto de la imagen entera a todo el ancho */
-        if ((long long)art->w * h * 100 > (long long)art->h * w * 125 && dh <= h - 56) {
-            blit_cover(art, x, y, w, h, 8);
-            gfx_rrect(x, y, w, h, 8, 0x000000, 205);
-            gfx_blit_scaled_round(art->px, art->w, art->h, x, y, w, dh, 0);
-            band = h - dh;
-        } else blit_cover(art, x, y, w, h, 8);
-    } else if (th) blit_cover(th, x, y, w, h, 8);
-    else { gfx_rrect(x, y, w, h, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + w / 2 - 24, y + 10, 48, 0); }
-    if (!band) { gfx_vgrad_a(x, y + h - 80, w, 24, 0x000000, 0, 150); gfx_vgrad_a(x, y + h - 56, w, 56, 0x000000, 150, 225); }
-    /* fila de abajo: avatar | nombre (grande) + titulo | EN VIVO / En X d */
-    int by = y + h - 50, bw = 0;
-    char t[48] = "";
-    if (!s->live) fmt_until(s->start, t, sizeof t);
-    avatar(s, s->avatar, x + 10, by, 40, 0);
-    int rx = x + w - 10;
-    if (s->live) {
-        char v[24]; fmt_k(s->viewers, v, sizeof v);
-        int vw = gfx_text_w(&font_small, v) + 24, lw = gfx_text_w(&font_small, T("EN VIVO")) + 14;
-        rx -= vw; view_badge(rx, by + 4, s->viewers); rx -= lw + 6; live_badge(rx, by + 4); bw = x + w - 10 - rx;
+/* ---------------------------------------------------------------- tarjeta de evento (v1.5, como kick.com/events)
+ * EN VIVO ("En vivo ahora mismo"): imagen ancha ~2,1:1 con esquinas redondeadas y borde fino, pastilla oscura
+ *   arriba a la izquierda (punto verde + espectadores, "109,5 mil"); debajo, fuera de la imagen: el nombre del
+ *   evento en negrita y mayusculas | linea vertical | avatar + nombre del streamer (+N) "Canales participantes";
+ *   debajo, pastillas grises con la categoria y el idioma.
+ * PROXIMO ("Proximos eventos"): tarjeta ancha con fondo oscuro tenido con el color del arte, poster 3:4 a la
+ *   izquierda con la etiqueta blanca de fechas ("18-19 dic") en su esquina superior izquierda; a la derecha el
+ *   titulo en negrita, 2-3 lineas de descripcion, avatar + organizador (con tilde si esta verificado), pastillas
+ *   y la campanita "Recuerdamelo" abajo a la derecha (decorativa). */
+
+static const char *ev_month(int m) {
+    static const char *const es[] = { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" };
+    static const char *const en[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    static const char *const pt[] = { "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez" };
+    if (m < 1 || m > 12) return "";
+    return ui_lang == LANG_ES ? es[m - 1] : ui_lang == LANG_PT ? pt[m - 1] : en[m - 1];
+}
+/* etiqueta de fechas del proximo evento: "18 dic" o "18-19 dic" (fin en hora de Argentina, UTC-3) */
+static void ev_dates(const char *start, const char *end, char *o, int sz) {
+    int Y, M, D, h, m, s, Y2, M2, D2, h2, m2, s2;
+    o[0] = 0;
+    if (sscanf(start, "%d-%d-%d%*c%d:%d:%d", &Y, &M, &D, &h, &m, &s) != 6) return;
+    long d0 = days_from_civil(Y, M, D) + (h * 3600 + m * 60 + s - 3 * 3600) / 86400;
+    if (h < 3) d0 = days_from_civil(Y, M, D) - 1;
+    long d1 = d0;
+    if (sscanf(end, "%d-%d-%d%*c%d:%d:%d", &Y2, &M2, &D2, &h2, &m2, &s2) == 6) {
+        d1 = days_from_civil(Y2, M2, D2);
+        if (h2 < 3) d1--;
+        if (d1 < d0) d1 = d0;
     }
-    else if (t[0]) { int pw = gfx_text_w(&font_small, t) + 14; rx -= pw; gfx_rrect(rx, by + 4, pw, 18, 4, 0x000000, 210); gfx_rframe(rx, by + 4, pw, 18, 4, 1, C_ACCENT, 255); text_bold(&font_small, rx + 7, by + 5, t, C_ACCENT); bw = pw; }
-    int tx = x + 58, tw = w - 68 - (bw ? bw + 10 : 0);
-    gfx_text_fit(&font_bold, tx, by, s->name, C_TEXT, tw);
-    gfx_text_fit(&font_small, tx, by + 26, s->title, 0xd8d8d8, w - 68);
-    if (focus || hov) gfx_rframe(x - 3, y - 3, w + 6, h + 6, 10, 3, C_ACCENT, 255);
+    /* dia y mes de d0 / d1: se parte del dia del mes de inicio y se avanza (los eventos duran pocos dias) */
+    int dd0 = D + (int)(d0 - days_from_civil(Y, M, D)), mm0 = M;
+    static const int md[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    while (dd0 > md[mm0 - 1] + (mm0 == 2 && Y % 4 == 0)) { dd0 -= md[mm0 - 1]; mm0 = mm0 % 12 + 1; }
+    while (dd0 < 1) { mm0 = (mm0 + 10) % 12 + 1; dd0 += md[mm0 - 1]; }
+    int dd1 = dd0 + (int)(d1 - d0), mm1 = mm0;
+    while (dd1 > md[mm1 - 1] + (mm1 == 2 && Y % 4 == 0)) { dd1 -= md[mm1 - 1]; mm1 = mm1 % 12 + 1; }
+    if (d1 == d0) snprintf(o, sz, "%d %s", dd0, ev_month(mm0));
+    else if (mm1 == mm0) snprintf(o, sz, "%d-%d %s", dd0, dd1, ev_month(mm0));
+    else snprintf(o, sz, "%d %s-%d %s", dd0, ev_month(mm0), dd1, ev_month(mm1));
+}
+static const char *ev_lang_label(const char *code, const kstream_t *s) {
+    if (code && code[0]) for (int i = 0; i < 11; i++) if (!strcmp(k_langs[i], code) && i != 1) return k_lang_name(i);
+    return s->lang;
+}
+static const char *ev_cat_label(const kstream_t *s) {
+    if (!strcasecmp(s->cat, "Special Events")) return T("Eventos especiales");
+    return s->cat;
+}
+/* pastilla gris redondeada; devuelve el ancho */
+static int ev_chip(int x, int y, const char *t) {
+    if (!t || !t[0]) return 0;
+    int w = gfx_text_w(&font_small, t) + 16;
+    gfx_rrect(x, y, w, 20, 10, 0xFFFFFF, 38);
+    gfx_text(&font_small, x + 8, y + 2, t, 0xE6E8EE);
+    return w;
+}
+/* texto en varias lineas (hasta maxl), la ultima con "..." si no entra */
+static void ev_lines(const Font *f, int x, int y, int w, const char *s, int maxl, u32 c) {
+    char buf[220]; int lh = f->line_h + 1;
+    for (int l = 0; l < maxl && *s; l++) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        if (l == maxl - 1) { gfx_text_fit(f, x, y + l * lh, s, c, w); break; }
+        /* mayor prefijo (cortando en espacios) que entra */
+        int best = 0, n = strlen(s);
+        for (int k = 1; k <= n; k++) {
+            if (k < n && s[k] != ' ') continue;
+            int len = k; while (len > 0 && s[len - 1] == ' ') len--;
+            snprintf(buf, sizeof buf, "%.*s", len, s);
+            if (gfx_text_w(f, buf) <= w) best = k; else break;
+        }
+        if (!best) { gfx_text_fit(f, x, y + l * lh, s, c, w); break; }
+        int len = best; while (len > 0 && s[len - 1] == ' ') len--;
+        snprintf(buf, sizeof buf, "%.*s", len, s);
+        gfx_text(f, x, y + l * lh, buf, c);
+        s += best;
+    }
+}
+static void ev_calendar_icon(int x, int y, u32 c) {   /* 12x12 */
+    gfx_rrect(x, y + 2, 12, 10, 2, c, 255);
+    gfx_rect(x + 2, y + 6, 8, 5, 0xFFFFFF);
+    gfx_rect(x + 3, y, 2, 4, c); gfx_rect(x + 7, y, 2, 4, c);
+}
+static void ev_bell_icon(int cx, int cy, u32 c) {
+    gfx_circle(cx, cy - 2, 5, c, 255);
+    gfx_rect(cx - 5, cy - 2, 10, 5, c);
+    gfx_rect(cx - 7, cy + 3, 14, 2, c);
+    gfx_circle(cx, cy + 6, 2, c, 255);
+}
+/* degradado horizontal de izquierda a derecha dentro de un rectangulo redondeado */
+static void ev_hgrad_round(int x, int y, int w, int h, int r, u32 c0, u32 c1) {
+    for (int i = 0; i < w; i++) {
+        u32 c = gfx_mix(c0, c1, i * 255 / (w > 1 ? w - 1 : 1));
+        int dx = i < r ? r - i : (i >= w - r ? i - (w - r - 1) : 0);
+        int in = 0;
+        if (dx) { int k = r * r - dx * dx; while ((in + 1) * (in + 1) <= k) in++; in = r - in; }
+        if (h - 2 * in > 0) gfx_rect(x + i, y + in, 1, h - 2 * in, c);
+    }
+}
+static int event_card(const kstream_t *s, int idx, int x, int y, int w, int h, int focus) {
+    int hov = ui_hover(x, y, w, h);
+    const kevx_t *X = idx >= 0 && idx < KEV_OUT ? &kw_evx[idx] : NULL;
+    const char *evname = s->bio[0] ? s->bio : s->title;
+    int ih = HEV_IH;
+    if (s->live) {
+        /* ---- imagen ---- */
+        const kimg_t *art = s->banner[0] ? thumb_get(s->banner) : NULL;
+        if (art && (!art->px || art->w <= 0 || art->h <= 0)) art = NULL;
+        const kimg_t *th = !art && s->thumb[0] ? thumb_get(s->thumb) : NULL;
+        gfx_rrect(x, y, w, ih, 8, C_PANEL, 255);
+        if (art) blit_cover(art, x, y, w, ih, 8);
+        else if (th) blit_cover(th, x, y, w, ih, 8);
+        else { gfx_rrect(x, y, w, ih, 8, gfx_mix(s->color, C_BG, 150), 255); avatar(s, s->avatar, x + w / 2 - 24, y + ih / 2 - 24, 48, 0); }
+        gfx_rframe(x, y, w, ih, 8, 1, 0xFFFFFF, 50);
+        /* pastilla de espectadores */
+        { char v[24]; fmt_count(s->viewers, v, sizeof v);
+          int pw = gfx_text_w(&font_small, v) + 26;
+          gfx_rrect(x + 10, y + 10, pw, 20, 10, 0x000000, 150);
+          gfx_circle(x + 20, y + 20, 3, C_ACCENT, 255);
+          gfx_text(&font_small, x + 27, y + 12, v, C_TEXT); }
+        /* ---- debajo de la imagen ---- */
+        int ty = y + ih + 10, tx = x + 2;
+        char up[120]; upcase(evname, up, sizeof up);
+        int ew = gfx_text_w(&font_bold, up) + 1, maxew = w * 42 / 100;
+        if (ew > maxew) ew = maxew;
+        gfx_text_fit(&font_bold, tx, ty, up, C_TEXT, ew);
+        int dx = tx + ew + 12;
+        gfx_rect_a(dx, ty - 4, 1, 44, 0xFFFFFF, 60);
+        int ax = dx + 14, ad = 30;
+        /* avatares superpuestos: el del streamer principal y hasta 2 de otros participantes */
+        const char *avs[3] = { s->avatar, X ? X->av2 : "", X ? X->av3 : "" };
+        int nav = 1 + (avs[1][0] != 0) + (avs[2][0] != 0 && avs[1][0]), step = ad * 2 / 3;
+        for (int k = nav - 1; k >= 0; k--) {   /* de derecha a izquierda: el principal queda encima */
+            int cx0 = ax + k * step;
+            if (k) gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2 + 2, C_BG, 255);
+            avatar(s, avs[k], cx0, ty - 6, ad, 0);
+        }
+        int nx = ax + ad + (nav - 1) * step + 10, nch = X ? X->nch : 0;
+        char nm[80];
+        if (nch > 1) snprintf(nm, sizeof nm, "%s +%d", s->name, nch - 1); else snprintf(nm, sizeof nm, "%s", s->name);
+        int avail = x + w - nx;
+        text_bold(&font_small, nx, ty - 5, nm, C_TEXT);
+        gfx_text_fit(&font_small, nx, ty + 13, T("Canales participantes"), C_DIM, avail);
+        if (gfx_text_w(&font_small, nm) > avail) gfx_text_fit(&font_small, nx, ty - 5, nm, C_TEXT, avail);
+        int cy = ty + 34, cx = tx;
+        cx += ev_chip(cx, cy, ev_cat_label(s)); if (cx != tx) cx += 6;
+        ev_chip(cx, cy, ev_lang_label(X ? X->lang : "", s));
+        if (focus || hov) gfx_rframe(x - 4, y - 4, w + 8, ih + HEV_INFO + 4, 11, 3, C_ACCENT, 255);
+        return hov;
+    }
+    /* ---- proximo ---- */
+    u32 tint = X && X->tint ? X->tint : 0x1D2340;
+    u32 bg = gfx_mix(tint, 0x0B0C14, 90);
+    gfx_rrect(x, y, w, h, 10, bg, 255);
+    ev_hgrad_round(x, y, w, h, 10, gfx_mix(tint, 0xFFFFFF, 28), gfx_mix(tint, 0x05060A, 190));
+    /* poster 3:4 a la izquierda */
+    int ph = h - 16, pw = ph * 9 / 10, px = x + 12, py = y + 8;   /* poster casi cuadrado (~9:10, como kick.com/events) */
+    if (pw > w * 44 / 100) pw = w * 44 / 100;
+    const char *purl = X && X->poster[0] ? X->poster : s->banner;
+    const kimg_t *po = purl[0] ? thumb_get(purl) : NULL;
+    if (po && (!po->px || po->w <= 0 || po->h <= 0)) po = NULL;
+    gfx_rrect(px, py, pw, ph, 6, 0x000000, 120);
+    if (po) blit_cover(po, px, py, pw, ph, 6);
+    else avatar(s, s->avatar, px + pw / 2 - 24, py + ph / 2 - 24, 48, 0);
+    gfx_rframe(px, py, pw, ph, 6, 1, 0xFFFFFF, 40);
+    /* etiqueta de fechas, montada sobre la esquina superior izquierda del poster */
+    { char dt[40]; ev_dates(s->start, X ? X->end : "", dt, sizeof dt);
+      if (dt[0]) {
+          int tw = gfx_text_w(&font_small, dt) + 30, tx = px - 6, ty = py - 12;
+          gfx_rrect(tx, ty, tw, 22, 4, 0xF4F4F6, 255);
+          ev_calendar_icon(tx + 6, ty + 4, 0x55585F);
+          text_bold(&font_small, tx + 23, ty + 3, dt, 0x1A1B1F);
+      } }
+    /* derecha */
+    int rx = px + pw + 16, rw = x + w - 14 - rx;
+    text_bold(&font_bold, rx, y + 16, evname, C_TEXT);
+    if (gfx_text_w(&font_bold, evname) + 1 > rw) gfx_text_fit(&font_bold, rx, y + 16, evname, C_TEXT, rw);
+    const char *desc = X && X->desc[0] ? X->desc : s->title;
+    ev_lines(&font_small, rx, y + 40, rw, desc, 3, 0xD5D7DE);
+    int ay = y + h - 84, ad = 28;
+    avatar(s, s->avatar, rx, ay, ad, 0);
+    int nx = rx + ad + 8;
+    text_bold(&font_small, nx, ay + (ad - font_small.line_h) / 2, s->name, C_TEXT);
+    int nw = gfx_text_w(&font_small, s->name);
+    gfx_circle(nx + nw + 11, ay + ad / 2, 7, C_ACCENT, 255); gfx_icon(IC_OK, nx + nw + 11, ay + ad / 2, 9, 0x0B0C14);
+    int cy = y + h - 48, cx = rx;
+    cx += ev_chip(cx, cy, ev_cat_label(s)); if (cx != rx) cx += 6;
+    ev_chip(cx, cy, ev_lang_label(X ? X->lang : "", s));
+    { const char *rm = T("Recu\xc3\xa9rdamelo"); int tw = gfx_text_w(&font_small, rm);
+      int bx = x + w - 14 - tw;
+      gfx_text(&font_small, bx, y + h - 24, rm, 0xE6E8EE);
+      ev_bell_icon(bx - 12, y + h - 17, 0xE6E8EE); }
+    gfx_rframe(x, y, w, h, 10, 1, 0xFFFFFF, 30);
+    if (focus || hov) gfx_rframe(x - 4, y - 4, w + 8, h + 8, 13, 3, C_ACCENT, 255);
     return hov;
 }
 /* id de una categoria: el del directo, o el del catalogo (por nombre) */
@@ -1063,10 +1221,7 @@ static void draw_home(void) {
                         gfx_text_fit(&font_small, x, y + ch + 4, s->name, foc || hov ? C_TEXT : C_DIM, cw);
                     } else {
                         const kstream_t *ev = &ev_live.v[i];
-                        char line[200];   /* debajo: el evento (en vivo) o la categoria (proximo, el titulo ya esta en la tarjeta) */
-                        if (ev->live || !ev->cat[0]) snprintf(line, sizeof line, "%s", ev->bio); else snprintf(line, sizeof line, "%s", ev->cat);
-                        hov = event_card(ev, x, y, cw, ch, foc);
-                        gfx_text_fit(&font_small, x, y + ch + 4, line, foc || hov ? C_TEXT : C_DIM, cw - (n > 1 ? n * 14 + 8 : 0));
+                        hov = event_card(ev, i, x, y, cw, ch, foc);
                     }
                     if (hov && pin) { ev_sel[j] = i; home_row = r; }
                     if (pin && ui_click(x, y, cw, ch + 20)) { h_act = HA_EVENT; h_arg = j * 100 + i; }
@@ -2722,7 +2877,7 @@ static void load_events(void) {
     sui_busy("KickWii", T("Cargando eventos..."));
     BUSY(r = kw_events(&ev_live, err, sizeof err));
     if (r < 0) { dlog("eventos: %s", err); klist_clear(&ev_live); }
-    { klist_t *L = &ev_live; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) L->v[o] = L->v[i]; o++; } L->n = o; }
+    { klist_t *L = &ev_live; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) { L->v[o] = L->v[i]; if (i < KEV_OUT && o < KEV_OUT) kw_evx[o] = kw_evx[i]; } o++; } L->n = o; }
     klist_clear(&ev_feat);
     sui_busy_end();
     ui_backdrop_suspend(0);

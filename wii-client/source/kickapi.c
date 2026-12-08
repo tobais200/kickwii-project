@@ -923,6 +923,7 @@ static int ev_pre_before(const kevent_t *a, const kevent_t *b) { if (a->special 
 /* directo principal de un evento en vivo: el organizador si esta en vivo; si no, el de mas espectadores solo
  * si duplica al segundo y tiene 50 o mas (si no, es un conjunto de directos sin uno claro: 0 = saltar).
  * El evento destacado por Kick (featured) se muestra igual: con el directo de mas espectadores. */
+static char ev_av2[200], ev_av3[200];   /* avatares de otros participantes del ultimo ev_main_stream */
 static int ev_main_stream(const kevent_t *ev, kstream_t *s, char *err, int esz) {
     char url[200]; sh_resp_t r; const char *arr, *e, *best = NULL, *org = NULL; int bv = -1, second = -1;
     if (!ev->id[0] || strchr(ev->id, '/') || strchr(ev->id, '?')) return 0;
@@ -939,6 +940,19 @@ static int ev_main_stream(const kevent_t *ev, kstream_t *s, char *err, int esz) 
         if (v > bv) { second = bv; bv = v; best = e; } else if (v > second) second = v;
     }
     const char *pick = org ? org : (best && (ev->featured || (bv >= 50 && bv >= 2 * (second > 0 ? second : 0))) ? best : NULL);
+    ev_av2[0] = ev_av3[0] = 0;
+    if (pick) {   /* otros participantes, en el orden de la API, para los avatares superpuestos */
+        for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+            char sl[48], av[200];
+            if (e == pick) continue;
+            jcopy(jget(e, "channel"), "slug", sl, sizeof sl);
+            if (!valid_slug(sl)) continue;
+            jcopy(jget(e, "user"), "profile_picture_url", av, sizeof av);
+            if (strncmp(av, "https://", 8)) continue;
+            if (!ev_av2[0]) snprintf(ev_av2, sizeof ev_av2, "%s", av);
+            else if (!ev_av3[0]) { snprintf(ev_av3, sizeof ev_av3, "%s", av); break; }
+        }
+    }
     if (pick) {
         const char *ls = jget(pick, "livestream"), *ch = jget(pick, "channel"), *u = jget(pick, "user");
         jcopy(ch, "slug", s->slug, sizeof s->slug);
@@ -980,11 +994,19 @@ static int ev_parse(const char *e, kevent_t *ev) {
     if (!ev->id[0] || !ev->title[0] || !valid_slug(ev->org)) return 0;
     jcopy(e, "start_time", ev->start, sizeof ev->start);
     ev->views = (int)jnum(jget(e, "view_count"));
-    /* imagen propia del evento: el banner ancho (va con la tarjeta larga), si no el arte 16:9, si no el fondo */
-    { static const char *const k[] = { "banner", "promo_banner", "background" }; const char *as = jget(e, "assets");
-      for (int i = 0; i < 3 && !ev->banner[0]; i++) { b[0] = 0; jcopy(as, k[i], b, 200); ev_banner(b, i ? 480 : 640, ev->banner, sizeof ev->banner); } }
+    const char *as = jget(e, "assets");
+    /* v1.5: la tarjeta en vivo de kick.com/events usa el arte 16:9 (promo_banner); si no, el banner ancho o el fondo */
+    { static const char *const k[] = { "promo_banner", "banner", "background" }; static const int wd[] = { 480, 640, 480 };
+      for (int i = 0; i < 3 && !ev->banner[0]; i++) { b[0] = 0; jcopy(as, k[i], b, 200); ev_banner(b, wd[i], ev->banner, sizeof ev->banner); } }
+    /* poster 3:4 para la tarjeta de proximo (si no, el mismo arte de arriba) */
+    { b[0] = 0; jcopy(as, "promo_poster", b, 200); ev_banner(b, 240, ev->poster, sizeof ev->poster); }
+    jcopy(e, "end_time", ev->end, sizeof ev->end);
+    jcopy(e, "description", ev->desc, sizeof ev->desc);
+    jcopy(e, "default_language", ev->lang, sizeof ev->lang);
+    { char pc[12]; jcopy(jget(e, "palette"), "accent_promo_poster", pc, sizeof pc);
+      if (pc[0] == '#' && strlen(pc) >= 7) ev->tint = (u32)strtoul(pc + 1, NULL, 16); }
 #ifdef TEST_NO_EVENT_ART
-    ev->banner[0] = 0;   /* SOLO prueba en Dolphin: evento sin imagen -> banner del canal */
+    ev->banner[0] = 0; ev->poster[0] = 0;   /* SOLO prueba en Dolphin: evento sin imagen -> banner del canal */
 #endif
     return 1;
 }
@@ -1004,6 +1026,7 @@ static void ev_channel_banner(const char *slug, char *out, int sz) {
     }
     sh_resp_free(&r);
 }
+kevx_t kw_evx[KEV_OUT];
 /* agrega la tarjeta de un evento (un directo concreto); 1 si se agrego */
 static int ev_card(klist_t *out, const kevent_t *ev) {
     kstream_t tmp; memset(&tmp, 0, sizeof tmp);
@@ -1027,6 +1050,20 @@ static int ev_card(klist_t *out, const kevent_t *ev) {
     if (!s->banner[0]) ev_channel_banner(s->slug, s->banner, sizeof s->banner);   /* ...o el banner del canal */
     snprintf(s->cat, sizeof s->cat, "%s", ev->cat);
     s->verified = ev->featured;
+    {   /* extras para el diseno de kick.com/events (paralelo a out) */
+        int ix = out->n - 1; char d[200];
+        if (ix >= 0 && ix < KEV_OUT) {
+            kevx_t *x = &kw_evx[ix]; memset(x, 0, sizeof *x);
+            snprintf(d, sizeof d, "%s", ev->desc);
+            for (char *q = d; *q; q++) if ((unsigned char)*q < ' ') *q = ' ';
+            snprintf(x->desc, sizeof x->desc, "%s", d);
+            snprintf(x->poster, sizeof x->poster, "%s", ev->poster[0] ? ev->poster : s->banner);   /* sin poster: el arte del evento o el banner del canal */
+            snprintf(x->end, sizeof x->end, "%s", ev->end);
+            snprintf(x->lang, sizeof x->lang, "%s", ev->lang);
+            x->tint = ev->tint; x->nch = ev->nlive;
+            if (ev->phase == KEV_LIVE) { snprintf(x->av2, sizeof x->av2, "%s", ev_av2); snprintf(x->av3, sizeof x->av3, "%s", ev_av3); }
+        }
+    }
     kstream_style(s);
     return 1;
 }
