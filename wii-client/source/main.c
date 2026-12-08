@@ -1006,11 +1006,11 @@ static int event_card(const kstream_t *s, int idx, int x, int y, int w, int h, i
         int ax = dx + 14, ad = 30;
         /* avatares superpuestos: el del streamer principal y hasta 2 de otros participantes */
         const char *avs[3] = { s->avatar, X ? X->av2 : "", X ? X->av3 : "" };
-        int nav = 1 + (avs[1][0] != 0) + (avs[2][0] != 0 && avs[1][0]), step = ad * 2 / 3;
+        int nav = 1 + (avs[1][0] != 0) + (avs[2][0] != 0 && avs[1][0]), step = ad * 3 / 4;
         for (int k = nav - 1; k >= 0; k--) {   /* de derecha a izquierda: el principal queda encima */
             int cx0 = ax + k * step;
             if (k) {   /* otros participantes: aro oscuro; si su imagen todavia no llego, un circulo gris (no el del principal) */
-                gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2 + 2, C_BG, 255);
+                gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2 + 2, 0x4A4D55, 255);   /* aro gris: se distingue aunque el avatar sea oscuro */
                 const kimg_t *ai = thumb_get(avs[k]);
                 if (ai && ai->px) gfx_blit_scaled_round(ai->px, ai->w, ai->h, cx0, ty - 6, ad, ad, ad / 2);
                 else gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2, 0x3A3D44, 255);
