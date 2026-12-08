@@ -1,5 +1,18 @@
 # kickwii-project
-Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD, up to v1.3) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
+Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
+
+## What's new in v1.5
+
+Home-screen events, a visible pointer in the player, favorites on SD/USB/NAND and a WAD that saves to the Wii's internal memory. The Homebrew Channel app lives in `apps/KickWii/`; the WAD (Title ID `KCKW`) replaces the v1.4 channel.
+
+- **"Eventos" strip on Home.** One strip titled *Eventos*, right under Categories, shows only Kick's **special events**: the featured event plus the *Special Events* category from Kick's events page. It is hidden completely when there are none (or when the API fails). Each card is one specific stream or channel with the streamer's name, and follows the look of kick.com/events: **live** cards have a wide image (about 2.2:1) with a green viewer-count pill, the bold event name, a divider, "+N participating channels" avatars and tag chips; **upcoming** cards show the poster with a date tag (for example "18-19 dic"), the title, description, streamer avatar, name and verified check, chips and a "Remind me" button. Live events come first, then upcoming ones, in the same row. The image is the event's own one, then the channel banner, then the stream thumbnail, then a placeholder. Works in 16:9 and 4:3, with the Wii Remote pointer and the D-Pad.
+- **Pointer visible in the player.** The Wii Remote pointer was not drawn over the video, chat and control band in the player (the buttons reacted to hover, but no cursor was shown). It is now drawn on top in KickWii green, and it hides after a few seconds without movement.
+- **Favorites on SD, USB or internal memory.** Favorites are saved to the SD card, or to a USB drive when there is no SD (SD has priority).
+- **WAD saves to the Wii's internal memory (NAND).** With no SD card and no USB drive (Wii mini), the channel keeps its settings, session and favorites in the Wii's internal memory, so the only USB port can be used for the network adapter.
+- The "In N d" countdown on upcoming events rounds to the nearest day.
+- Version 1.5 in `meta.xml` and on screen. The Homebrew Channel icon is new.
+
+> The WAD still shows the v1.4 picture in the Wii Menu; only the app inside is v1.5. The Wii Remote pointer on the new Eventos strip was tested in Dolphin only, not on a real console.
 
 ## What's new in v1.4
 
