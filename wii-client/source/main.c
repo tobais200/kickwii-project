@@ -845,6 +845,7 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HROW0_Y 324
 #define HROW1_Y (HROW0_Y + HROW_CH + 56)
 #define HEV_CW (gfx_widescreen() ? 404 : 384)
+#define HEV_UW (gfx_widescreen() ? 470 : 440)   /* tarjeta de proximo: mas ancha para el poster casi cuadrado (~9:10) */
 #define HEV_IH (HEV_CW * 10 / 21)          /* alto de la imagen de la tarjeta en vivo (~2,1:1) */
 #define HEV_INFO 62                        /* texto debajo de la imagen en vivo / margen para la etiqueta de fechas */
 #define HEV_CH (HEV_IH + HEV_INFO)
@@ -1008,8 +1009,12 @@ static int event_card(const kstream_t *s, int idx, int x, int y, int w, int h, i
         int nav = 1 + (avs[1][0] != 0) + (avs[2][0] != 0 && avs[1][0]), step = ad * 2 / 3;
         for (int k = nav - 1; k >= 0; k--) {   /* de derecha a izquierda: el principal queda encima */
             int cx0 = ax + k * step;
-            if (k) gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2 + 2, C_BG, 255);
-            avatar(s, avs[k], cx0, ty - 6, ad, 0);
+            if (k) {   /* otros participantes: aro oscuro; si su imagen todavia no llego, un circulo gris (no el del principal) */
+                gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2 + 2, C_BG, 255);
+                const kimg_t *ai = thumb_get(avs[k]);
+                if (ai && ai->px) gfx_blit_scaled_round(ai->px, ai->w, ai->h, cx0, ty - 6, ad, ad, ad / 2);
+                else gfx_circle(cx0 + ad / 2, ty - 6 + ad / 2, ad / 2, 0x3A3D44, 255);
+            } else avatar(s, avs[k], cx0, ty - 6, ad, 0);
         }
         int nx = ax + ad + (nav - 1) * step + 10, nch = X ? X->nch : 0;
         char nm[80];
@@ -1031,7 +1036,7 @@ static int event_card(const kstream_t *s, int idx, int x, int y, int w, int h, i
     ev_hgrad_round(x, y, w, h, 10, gfx_mix(tint, 0xFFFFFF, 28), gfx_mix(tint, 0x05060A, 190));
     /* poster 3:4 a la izquierda */
     int ph = h - 16, pw = ph * 9 / 10, px = x + 12, py = y + 8;   /* poster casi cuadrado (~9:10, como kick.com/events) */
-    if (pw > w * 44 / 100) pw = w * 44 / 100;
+    if (pw > w * 46 / 100) pw = w * 46 / 100;
     const char *purl = X && X->poster[0] ? X->poster : s->banner;
     const kimg_t *po = purl[0] ? thumb_get(purl) : NULL;
     if (po && (!po->px || po->w <= 0 || po->h <= 0)) po = NULL;
@@ -1098,6 +1103,9 @@ static void draw_home(void) {
     hv_t = 0;
     if (!home_row_ok(home_srow)) home_srow = 0;
     if (home_srow) { hv_t = home_row_bottom(home_srow) + 6 - (SCR_H - 26); if (hv_t < 0) hv_t = 0; }
+    /* v1.5: la fila elegida nunca deja su titulo bajo la barra de arriba (la de Eventos es mas alta que la pantalla libre) */
+    if (home_srow >= 2 && home_srow < 2 + NEV) { int tmax = HEV_Y(home_srow - 2) - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
+    else if (home_srow >= 2 + NEV) { int tmax = HSTRIP_Y(home_srow - 2 - NEV) - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
     home_anim = ease(&hv, hv_t);
     int oy = -hv;
     if (f && 62 + oy > 44) { int lw = live_badge(16, 62 + oy); view_badge(16 + lw + 6, 62 + oy, f->viewers); }
@@ -1199,20 +1207,25 @@ static void draw_home(void) {
             int y = HEV_Y(j) + oy, r = 2 + j, kind = ev_state > 0 ? ev_kind[j] : EVK_NONE;
             if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
             int cw = kind == EVK_FEAT ? HROW_CW : HEV_CW, n = ev_items(j);
+            /* ancho de cada tarjeta (en vivo HEV_CW, proximo HEV_UW) y su x acumulada */
+#define EVW(k) (kind == EVK_FEAT ? HROW_CW : (ev_live.v[k].live ? HEV_CW : HEV_UW))
+            int evx[KEV_OUT + 1]; evx[0] = 0;
+            for (i = 0; i < n && i < KEV_OUT; i++) evx[i + 1] = evx[i] + EVW(i) + HROW_GAP;
+            int eview = kind == EVK_FEAT ? view : view - 30;   /* margen para que la flecha no pise el borde de la tarjeta */
             gfx_clip(0, 44, W, SCR_H - 26 - 44);
-            row_title_pair(MX, y - 24, T("Eventos"));
+            if (y - 24 >= 46) row_title_pair(MX, y - 24, T("Eventos"));
             if (ev_sel[j] >= n) ev_sel[j] = n ? n - 1 : 0;
-            int fx = ev_sel[j] * (cw + HROW_GAP);
+            int fx = n && ev_sel[j] < KEV_OUT ? evx[ev_sel[j]] : 0, fw = n && ev_sel[j] < KEV_OUT ? EVW(ev_sel[j]) : cw;
             if (fx < hsc_t[r]) hsc_t[r] = fx;
-            if (fx + cw > hsc_t[r] + view - 16) hsc_t[r] = fx + cw - view + 16;
+            if (fx + fw > hsc_t[r] + eview - 16) hsc_t[r] = fx + fw - eview + 16;
             if (hsc_t[r] < 0) hsc_t[r] = 0;
             home_anim |= ease(&hsc[r], hsc_t[r]);
             if (!n) {
                 for (i = 0; i < 3; i++) gfx_rrect(MX + i * (HEV_CW + HROW_GAP), y, HEV_CW, ch, 8, C_PANEL, 255);
                 gfx_text_c(&font_small, W / 2, y + ch / 2 - 6, ev_state < 0 ? T("No se pudieron cargar los eventos") : T("Cargando..."), C_DIM);
             } else {
-                for (i = 0; i < n; i++) {
-                    int x = MX + i * (cw + HROW_GAP) - hsc[r];
+                for (i = 0; i < n && i < KEV_OUT; i++) {
+                    int x = MX + evx[i] - hsc[r]; cw = EVW(i);
                     if (x + cw < 0 || x > W) continue;
                     int foc = home_row == r && i == ev_sel[j] && !in_ptr.valid && nav_focus < 0, hov;
                     if (kind == EVK_FEAT) {
@@ -1228,11 +1241,16 @@ static void draw_home(void) {
                 }
             }
             if (n > 1 && kind != EVK_FEAT) {   /* puntitos de pagina: cual evento esta elegido */
-                int dx = MX + cw - n * 14 + 4, dy = y + ch + 11;
+                int dx = MX + HEV_CW - n * 14 + 4, dy = y + ch + 11;
                 for (i = 0; i < n; i++) gfx_circle(dx + i * 14, dy, i == ev_sel[j] ? 4 : 3, i == ev_sel[j] ? C_ACCENT : C_FAINT, 255);
             }
             gfx_noclip();
-            row_edge(&hsc_t[r], y, ch, n * (cw + HROW_GAP) + 16, view);
+            if (y - 24 < 46 && y + ch > 90) {   /* v1.5: titulo fijo bajo la barra mientras las tarjetas siguen a la vista (no queda tapado) */
+                gfx_rect_a(0, 44, W, 24, C_BG, 220); row_title_pair(MX, 46, T("Eventos"));
+            }
+            if (kind == EVK_FEAT) row_edge(&hsc_t[r], y, ch, n * (cw + HROW_GAP) + 16, view);
+            else row_edge(&hsc_t[r], y, ch, (n < KEV_OUT ? evx[n] : evx[KEV_OUT]) + 16 + 30, view);
+#undef EVW
         }
     }
     /* tiras de directos de las categorias principales (se piden al entrar en pantalla) */
