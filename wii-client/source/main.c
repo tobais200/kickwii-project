@@ -3126,6 +3126,20 @@ int main(int argc, char **argv) {
 #endif
               emote_pick(TEST_EMOGRID, o, sizeof o); dlog("emogrid: cerrado (%s)", o); quit = 1; } }
 #endif
+#ifdef TEST_LAYER   /* solo pruebas: a los 25 s en el Inicio abre UNA capa modal (1 teclado de Buscar, 2 QR de votar, 3 texto, 4 confirmar, 5 lista Calidad, 6 selector de emotes) para probar que HOME sale desde ella */
+        { static int st = 0; static u64 tb = 0;
+          if (!tb) tb = gettime();
+          if (!st && screen == SCR_HOME && ticks_to_millisecs(gettime() - tb) > 25000) {
+              st = 1; dlog("layer: abro la capa %d", TEST_LAYER);
+              if (TEST_LAYER == 1) { char kbq[40] = ""; sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); }
+              else if (TEST_LAYER == 2) social_poll_vote("westcol", "Opcion A");
+              else if (TEST_LAYER == 3) sui_text_view(T("Ayuda"), T("A/B: volver"), help_text());
+              else if (TEST_LAYER == 4) sui_confirm(T("Filtro"), T("Prueba de confirmacion"));
+              else if (TEST_LAYER == 5) { char *it[3] = { (char *)"uno", (char *)"dos", (char *)"tres" }; int ch = 0; sui_list(T("Calidad del video"), T("A: aplicar   B: volver"), it, 3, &ch); }
+              else if (TEST_LAYER == 6) { char o[64]; emote_pick("xqc", o, sizeof o); }
+              dlog("layer: volvio de la capa (quit=%d)", quit);
+          } }
+#endif
         int k;
         while ((k = in_key()) != 0) {
             if (k == 13) d |= WPAD_BUTTON_A;
