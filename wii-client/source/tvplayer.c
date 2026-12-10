@@ -1204,8 +1204,10 @@ static void pipeline_reset(void) {
 static void mem_line(char *o, int sz) {
     struct mallinfo mi = mallinfo();
     u32 a1 = (u32)SYS_GetArena1Hi() - (u32)SYS_GetArena1Lo(), a2 = (u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo();
-    snprintf(o, sz, "heap usado %d KB libre-en-heap %d KB | sin reservar MEM1 %lu KB MEM2 %lu KB",
-             mi.uordblks >> 10, mi.fordblks >> 10, (unsigned long)(a1 >> 10), (unsigned long)(a2 >> 10));
+    /* v1.6: el malloc de libogc consume la MEM1 PRIMERO y despues desborda a la MEM2, asi que "sin reservar MEM1" baja a
+       unos KB apenas arranca la app y es lo esperado; el margen real es MEM1+MEM2 sin reservar (total). */
+    snprintf(o, sz, "heap usado %d KB libre-en-heap %d KB | sin reservar MEM1 %lu KB MEM2 %lu KB (total %lu KB)",
+             mi.uordblks >> 10, mi.fordblks >> 10, (unsigned long)(a1 >> 10), (unsigned long)(a2 >> 10), (unsigned long)((a1 + a2) >> 10));
 }
 
 static void wd_restart(const char *why) {
