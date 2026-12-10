@@ -70,7 +70,8 @@ static void strips_reset(void) { int k; for (k = 0; k < NSTRIP; k++) { klist_cle
 enum { EVK_NONE = 0, EVK_LIVE, EVK_FEAT };
 static klist_t ev_live, ev_feat;   /* un directo/canal concreto por tarjeta */
 static int ev_state = 0, ev_n = 0, ev_kind[NEV], ev_sel[NEV], ev_want = 0;   /* ev_state: 0 sin pedir, 1 listo, -1 error */
-static void events_reset(void) { klist_clear(&ev_live); klist_clear(&ev_feat); ev_state = 0; ev_n = 0; ev_sel[0] = 0; ev_want = 0; }
+static volatile int evt_run = 0, evt_done = 1, evt_cancel = 0, evt_discard = 0;   /* refresco de Eventos en segundo plano (mas abajo) */
+static void events_reset(void) { if (evt_run) { evt_cancel = 1; evt_discard = 1; } klist_clear(&ev_live); klist_clear(&ev_feat); ev_state = 0; ev_n = 0; ev_sel[0] = 0; ev_want = 0; }
 static int ev_items(int j) { if (ev_state <= 0 || j >= ev_n) return 0; return ev_kind[j] == EVK_LIVE ? ev_live.n : ev_kind[j] == EVK_FEAT ? ev_feat.n : 0; }
 static int bsel=0,b_act=0,rec_pick=-1,watch_details=1;
 static u64 layout_grace = 0;
@@ -2941,17 +2942,14 @@ static void load_strip(int k) {
 #define EV_AWAY_S 60       /* al volver al Inicio (de un directo, ajustes...) */
 #endif
 static u64 ev_t_loaded = 0, ev_t_home = 0;
-/* v1.6: la tira se pide al entrar y se REFRESCA: cada 5 min en el Inicio, al volver al Inicio si pasaron 60 s, y
- * a los 30 s si fallo. Si el refresco falla se conserva la lista anterior. */
-static void load_events(void) {
-    char err[220] = ""; int r; klist_t nw = { NULL, 0, 0 }; char oldsel[48] = "";
+/* v1.6: la tira se pide al entrar (con la pantalla "Cargando eventos..." SOLO esa primera vez) y despues se REFRESCA en
+ * segundo plano: cada 5 min en el Inicio, al volver al Inicio si pasaron 60 s, y a los 30 s si fallo. Las tarjetas viejas
+ * quedan en pantalla hasta que llega la lista nueva (y si el refresco falla se conserva la anterior); no hay espera ni
+ * pantalla de carga: el pedido corre en un hilo y el hilo principal solo aplica el resultado. */
+static lwp_t evt_th = LWP_THREAD_NULL; static volatile int evt_res = 0; static klist_t evt_nw; static char evt_err[220];
+static void events_apply(klist_t nw, int r) {
+    char oldsel[48] = "";
     if (ev_state > 0 && ev_n && ev_sel[0] < ev_live.n) snprintf(oldsel, sizeof oldsel, "%s", ev_live.v[ev_sel[0]].slug);
-    ui_backdrop_suspend(1);
-    sui_busy("KickWii", T("Cargando eventos..."));
-    BUSY(r = kw_events(&nw, err, sizeof err));
-    if (r < 0) dlog("eventos: %s", err);
-    sui_busy_end();
-    ui_backdrop_suspend(0);
     ev_t_loaded = gettime();
     if (r < 0 && ev_live.n) { klist_clear(&nw); dlog("tira Eventos: no se pudo refrescar, queda la lista anterior (%d)", ev_live.n); return; }
     if (r < 0) klist_clear(&nw);
@@ -2968,6 +2966,49 @@ static void load_events(void) {
       ev_sel[0] = keep >= 0 ? keep : 0; if (keep < 0) hsc[2] = hsc_t[2] = 0; }
     dlog("tira Eventos: %d tarjetas (%s)", ev_live.n, ev_n ? "visible" : "oculta: no hay eventos");
     home_anim = 1;
+}
+/* primera carga: bloquea con la pantalla de carga */
+static void load_events(void) {
+    char err[220] = ""; int r; klist_t nw = { NULL, 0, 0 };
+    ui_backdrop_suspend(1);
+    sui_busy("KickWii", T("Cargando eventos..."));
+    BUSY(r = kw_events(&nw, err, sizeof err));
+    if (r < 0) dlog("eventos: %s", err);
+    sui_busy_end();
+    ui_backdrop_suspend(0);
+    events_apply(nw, r);
+}
+static void *events_thread(void *a) {
+    (void)a;
+    evt_res = kw_events_bg(&evt_nw, evt_err, sizeof evt_err, &evt_cancel);
+    evt_done = 1;
+    return NULL;
+}
+/* refresco en segundo plano: no hace nada si ya hay uno en curso */
+static void events_refresh_start(void) {
+    if (evt_run) return;
+    evt_nw.v = NULL; evt_nw.n = 0; evt_nw.cap = 0; evt_err[0] = 0; evt_cancel = 0; evt_discard = 0; evt_done = 0; evt_res = 0;
+    if (LWP_CreateThread(&evt_th, events_thread, NULL, NULL, 128 * 1024, 30) < 0) { evt_th = LWP_THREAD_NULL; evt_done = 1; ev_t_loaded = gettime(); dlog("tira Eventos: no se pudo crear el hilo de refresco"); return; }
+    evt_run = 1;
+}
+/* cada cuadro: si el refresco termino, se junta el hilo y se aplica la lista nueva */
+static void events_refresh_poll(void) {
+    if (!evt_run || !evt_done) return;
+    LWP_JoinThread(evt_th, NULL); evt_th = LWP_THREAD_NULL; evt_run = 0;
+    if (evt_discard) { klist_clear(&evt_nw); evt_discard = 0; return; }   /* cambio de idioma/filtro mientras se pedia: la lista ya no sirve */
+    if (evt_res < 0) dlog("eventos: %s", evt_err); else kw_events_publish();
+    { klist_t nw = evt_nw; evt_nw.v = NULL; evt_nw.n = 0; events_apply(nw, evt_res); }
+}
+/* salida: cancela el refresco; devuelve 1 si el hilo no termino (no se cierra la red de IOS) */
+static int events_refresh_stop(void) {
+    u64 t0 = gettime();
+    if (!evt_run) return 0;
+    evt_cancel = 1;
+    while (!evt_done && ticks_to_millisecs(gettime() - t0) < 400) usleep(5000);
+    if (!evt_done) return 1;
+    LWP_JoinThread(evt_th, NULL); evt_th = LWP_THREAD_NULL; evt_run = 0;
+    klist_clear(&evt_nw);
+    return 0;
 }
 /* cada tarjeta ya es un directo/canal concreto: se abre directo, sin otro pedido */
 static void open_event(int j, int i) {
@@ -3293,13 +3334,14 @@ int main(int argc, char **argv) {
 #ifdef KTV_DEMO
             { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x ayuda_x0=%d", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d, ui_hint_x0); lr = home_row; lh = h_act; } }
 #endif
-            if (ev_want) { ev_want = 0; if (ev_state == 0 && !active_category.id) { load_events(); continue; } }
+            if (ev_want && !evt_run) { ev_want = 0; if (ev_state == 0 && !active_category.id) { load_events(); continue; } }
+            events_refresh_poll();
             {   /* v1.6: refresco de la tira Eventos (ver load_events) */
                 u64 now = gettime(); int away = ev_t_home && ticks_to_millisecs(now - ev_t_home) > 20000;
                 ev_t_home = now;
                 if (ev_state != 0 && !active_category.id && !(d & 0xFFFF)) {
                     long age = (long)ticks_to_secs(now - ev_t_loaded);
-                    if (ev_state < 0 ? age >= 30 : (age >= EV_REFRESH_S || (away && age >= EV_AWAY_S))) { dlog("tira Eventos: refresco (%ld s%s)", age, away ? ", de vuelta al Inicio" : ""); load_events(); continue; }
+                    if (!evt_run && (ev_state < 0 ? age >= 30 : (age >= EV_REFRESH_S || (away && age >= EV_AWAY_S)))) { dlog("tira Eventos: refresco en segundo plano (%ld s%s)", age, away ? ", de vuelta al Inicio" : ""); events_refresh_start(); }
                 }
             }
             if (strip_want >= 0) { int k = strip_want; strip_want = -1; if (k < home_nstrips()) load_strip(k); continue; }
@@ -3514,6 +3556,7 @@ int main(int argc, char **argv) {
     kc_stop();                               EXSTEP("catalogo");
     chat_stop();                             EXSTEP("chat");
     left += tp_shutdown();                   EXSTEP("reproductor y audio");
+    left += events_refresh_stop();           EXSTEP("eventos");
     guard_kill_socks(LWP_THREAD_NULL);
     if (!left) { sh_net_shutdown();          EXSTEP("red"); }
     else dlog("salida: %d hilo(s) sin terminar; la red de IOS no se cierra", left);

@@ -239,6 +239,8 @@ int  tp_shutdown(void);                   /* v1.6: salida: frena el reproductor 
 void tp_shutdown_begin(void);            /* v1.6: primer paso de la salida: corta los sockets del video para que los hilos cierren en paralelo */
 void sh_net_shutdown(void);               /* v1.6: salida: cierra la red (wiisocket) si ningun hilo la esta usando */   /* v1.6: cuenta movimientos del puntero (registro TIRONES) */
 int  kw_events(klist_t *out, char *err, int esz);
+int  kw_events_bg(klist_t *out, char *err, int esz, const volatile int *cancel);   /* v1.6: igual que kw_events pero para un hilo (sin in_poll ni espera); NO publica kw_evx */
+void kw_events_publish(void);        /* v1.6: copia lo armado por kw_events_bg a kw_evx (hilo principal) */
 extern kevx_t kw_evx[KEV_OUT];   /* paralelo a la lista que devuelve kw_events */
 /* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */
 int  kw_featured(klist_t *out, char *err, int esz);

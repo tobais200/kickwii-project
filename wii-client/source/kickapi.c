@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <gccore.h>
 #include "tv.h"
 #include "catalog.h"
 #include "dlog.h"
@@ -173,7 +174,11 @@ static int kget_impl(const char *url, sh_resp_t *r, char *err, int esz, int bg, 
     return 1;
 }
 
+/* v1.6: refresco de la tira Eventos en segundo plano. El hilo que corre kw_events_bg() hace todos sus pedidos como "background"
+ * (sin in_poll() ni pantalla de espera, cancelables); el resto de los hilos sigue igual. */
+static volatile lwp_t ev_bg_th = LWP_THREAD_NULL; static const volatile int *ev_bg_cancel = NULL;
 static int kget(const char *url,sh_resp_t *r,char *err,int esz) {
+    if (ev_bg_th != LWP_THREAD_NULL && ev_bg_th == LWP_GetSelf()) return kget_impl(url,r,err,esz,1,ev_bg_cancel);
     return kget_impl(url,r,err,esz,0,NULL);
 }
 
@@ -1110,7 +1115,9 @@ static int ev_fallback(klist_t *out, int maxn) {
     return n;
 }
 static int ev_live_cards(const klist_t *L) { int i, n = 0; for (i = 0; i < L->n; i++) n += L->v[i].live; return n; }
-static void ev_publish(const klist_t *out) { memcpy(kw_evx, evx_stage, sizeof kw_evx); (void)out; }
+static void ev_publish(const klist_t *out) { (void)out; if (ev_bg_th != LWP_THREAD_NULL && ev_bg_th == LWP_GetSelf()) return; memcpy(kw_evx, evx_stage, sizeof kw_evx); }
+/* en segundo plano la publicacion (kw_evx) la hace el hilo principal al aplicar la lista nueva */
+void kw_events_publish(void) { memcpy(kw_evx, evx_stage, sizeof kw_evx); }
 int kw_events(klist_t *out, char *err, int esz) {
     sh_resp_t r; const char *arr, *e; int lml = 0, lmp = 0, i, nf = 0, tried = 0;
     char url[160];
@@ -1180,6 +1187,13 @@ int kw_events(klist_t *out, char *err, int esz) {
     free(cl);
     ev_publish(out);
     return out->n;
+}
+int kw_events_bg(klist_t *out, char *err, int esz, const volatile int *cancel) {
+    int r;
+    ev_bg_cancel = cancel; ev_bg_th = LWP_GetSelf();
+    r = kw_events(out, err, esz);
+    ev_bg_th = LWP_THREAD_NULL;
+    return r;
 }
 int kw_featured(klist_t *out, char *err, int esz) {
     char url[160]; sh_resp_t r; const char *arr, *e; int n = 0;
