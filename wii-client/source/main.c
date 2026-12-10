@@ -356,6 +356,7 @@ static void warm_watch_images(void) {
 static void start_watch(void) {
     kc_pause(1);
     warm_watch_images();
+    chat_arm_replay(0, NULL, 0);   /* directo: chat en vivo, no repeticion */
     watch_details=k_chat_on;
     static char url[4096];
     char refresh[300], err[220] = "";
@@ -382,6 +383,8 @@ static void stop_watch(void) { chat_stop();tp_stop(); playing = 0; thumbs_pause(
 static kcliplist_t clips;
 static int clip_period = 2, clip_sel = 0, clips_loaded = 0, cl_act = 0, cl_arg = 0;
 static int watching_media(void) { return watching_clip || watching_vod; }
+/* v1.6: la columna de chat existe en directos y en VODs (repeticion del chat original); los clips no tienen */
+static int chat_col_ok(void) { return !watching_media() || watching_vod; }
 static double media_pts0 = -1;      /* primer pts de un clip/VOD (barra de progreso) */
 static int poll_sel = 0;
 static char clips_for[48] = "", clips_err[220] = "";
@@ -465,6 +468,7 @@ static void start_clip(int i) {
     thumbs_pause(1);
     tp_play_clip(pl, c->duration);
     free(pl);
+    chat_arm_replay(0, NULL, 0);
     watching_clip = 1; watch_details = 0; watch_chat_started = 0; media_pts0 = -1;
     playing = 1;
     screen = SCR_WATCH;
@@ -515,7 +519,13 @@ static void start_vod(int i) {
     if (playing) tp_stop();
     tp_play_vod(url, v->duration);
     free(url);
-    watching_vod = 1; watching_clip = 0; watch_details = 0; watch_chat_started = 0; media_pts0 = -1;
+    watching_vod = 1; watching_clip = 0; media_pts0 = -1;
+    chat_arm_replay(pinfo.channel_id, v->start, v->duration);   /* v1.6: chat original del VOD, sincronizado con la posicion */
+#ifdef POLL_DEMO
+    { char nc[8]; if (sh_cfg_read("vod-sin-chat.txt", nc, sizeof(nc)) && nc[0]) chat_arm_replay(pinfo.channel_id, "2020-01-01 00:00:00", v->duration); }   /* prueba: VOD sin chat guardado */
+#endif
+    watch_details = k_chat_on; watch_chat_started = watch_details;
+    if (watch_chat_started) chat_start(&pinfo);
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
@@ -2480,7 +2490,7 @@ static int watch_frame(int input, int pmoved) {
     static int wait_was = 0;
     if (wait != wait_was) { wait_was = wait; input = 1; dlog("player: indicador de carga %s", wait ? "visible" : "oculto (primer cuadro nuevo)"); }
     if (fs_details_was != watch_details) { fs_details_was = watch_details; fs_last_pic = NULL; fs_last_osd = 0; fs_osd_was = -1; input = 1; }
-    int chatm = watch_details && !watching_media();
+    int chatm = watch_details && chat_col_ok();
     int osd = chatm || ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();   /* en pausa los controles quedan a la vista */
     u64 now = gettime();
     int ms = ticks_to_millisecs(now - fs_last_osd), g = chat_gen() + poll_gen() * 7919;
@@ -2967,6 +2977,7 @@ static void open_event(int j, int i) {
     if (ev_kind[j] != EVK_FEAT) { r.bio[0] = 0; r.banner[0] = 0; }   /* eran del evento, no del canal */
     open_channel(r.live ? &r : NULL, r.slug);
 }
+static int demo_exit_at = 0;
 static int last_px = -1, last_py = -1, last_pv = 0, last_screen = -1;
 static u64 last_full = 0;
 
@@ -3030,6 +3041,14 @@ int main(int argc, char **argv) {
     }
 #ifdef POLL_DEMO
     { char oc[48]; if (net && sh_cfg_read("abrir-canal.txt", oc, sizeof(oc)) && oc[0]) open_channel(NULL, oc); }   /* solo capturas de prueba */
+    {   /* solo pruebas: "abrir-vod.txt" = "slug [indice]" abre el canal y reproduce ese VOD */
+        char ov[64]; int vi = 0, tsec = 0;
+        if (net && sh_cfg_read("abrir-vod.txt", ov, sizeof(ov)) && ov[0]) {
+            char *sp = strchr(ov, ' '); if (sp) { *sp = 0; vi = atoi(sp + 1); }
+            open_channel(NULL, ov); show_vods(); start_vod(vi);
+        }
+        if (sh_cfg_read("salir-en.txt", ov, sizeof(ov)) && (tsec = atoi(ov)) > 0) demo_exit_at = tsec;   /* salida "desde la app" tras N s */
+    }
 #endif
 #ifdef KTV_DEMO
     if (net) demo_load();
@@ -3049,13 +3068,31 @@ int main(int argc, char **argv) {
 #ifdef KTV_DEMO
         d |= demo_tick();
 #endif
+#ifdef TEST_EMOGRID   /* solo pruebas: abre el selector de emotes (sin login) en el inicio, o 25 s despues de empezar a ver un directo (TEST_EMOGRID_WATCH) */
+        { static int st = 0; static u64 tw = 0, tb = 0;
+          if (!tb) tb = gettime();
+          if (!tw && screen == SCR_WATCH) tw = gettime();
+#ifdef TEST_EMOGRID_WATCH
+          if (!st && tw && ticks_to_millisecs(gettime() - tw) > 25000) {
+#else
+          if (!st && screen == SCR_HOME && ticks_to_millisecs(gettime() - tb) > 30000) {
+#endif
+              st = 1; char o[64]; dlog("emogrid: abro el selector");
+#ifdef TEST_EMOGRID_WATCH
+              thumbs_pause(1);
+#endif
+              emote_pick(TEST_EMOGRID, o, sizeof o); dlog("emogrid: cerrado (%s)", o); quit = 1; } }
+#endif
         int k;
         while ((k = in_key()) != 0) {
             if (k == 13) d |= WPAD_BUTTON_A;
             else if (k == 27) d |= WPAD_BUTTON_B;
             else if (k == 's' || k == '/') d |= WPAD_BUTTON_1;
         }
-        if (d & WPAD_BUTTON_HOME) break;
+#ifdef POLL_DEMO
+        if (demo_exit_at && ticks_to_millisecs(gettime() - t_start) > (u64)demo_exit_at * 1000) { dlog("DEMO: salida pedida desde la app"); quit = 1; break; }
+#endif
+        if ((d & WPAD_BUTTON_HOME) || in_home_latch) break;
         intro_music_tick();
         int plus_go = in_plus_edge(d);
         int minus_go = in_minus_edge(d);
@@ -3078,13 +3115,13 @@ int main(int argc, char **argv) {
             if (wmoved) { osd_t = gettime(); tp_note_ptr(); }   /* mover el puntero muestra los controles */
             if (kseek_drag || kvol_drag) osd_t = gettime();   /* arrastrando: que la banda no se oculte */
             if (watching_media()) {
-                if (plus_go) {
-                    ui_toast(watching_vod ? T("Los VODs no tienen chat.") : T("Los clips no tienen chat."));
+                if (plus_go && !chat_col_ok()) {
+                    ui_toast(T("Los clips no tienen chat."));
                     osd_t = gettime();   /* PLUS se saca de d: si no se toca osd_t, el toast queda detras del video */
                 }
                 /* no cancelar el flanco aca: plus_go ya se consumio arriba; cancelar
                    cada cuadro vacia la ventana de 90 ms y el toast nunca aparece */
-                if (watch_details) watch_details = 0;   /* clip/VOD nunca muestra la columna de chat/encuesta */
+                if (watch_details && !chat_col_ok()) watch_details = 0;   /* un clip nunca muestra la columna de chat (el VOD si: repeticion) */
                 d &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS | WPAD_BUTTON_1 | WPAD_BUTTON_2);
                 minus_go = 0;   /* el follow usa minus_go, no d; si no, - abre Seguir en un VOD */
             }
@@ -3105,7 +3142,7 @@ int main(int argc, char **argv) {
             /* Solo un + fresco (flanco, debounce, no junto con A) cambia la vista.
                En pantalla completa A solo alterna el OSD; la votacion/QR corre
                unicamente cuando la columna del chat (con la encuesta) se dibuja. */
-            if (!watching_media() && plus_go) { watch_details = !watch_details;
+            if (chat_col_ok() && plus_go) { watch_details = !watch_details;
                 layout_grace = gettime();
                 /* + changes presentation, never tears down a running worker. */
                 if (watch_details && !watch_chat_started) {
@@ -3143,7 +3180,7 @@ int main(int argc, char **argv) {
                 else if (ca == KA_SEEK) { if (media) tp_seek(cv); }
                 else if (ca == KA_OSD) osd_t = osd_vis ? 0 : gettime();
                 else if (ca == KA_LAYOUT) {
-                    if (media) ui_toast(watching_vod ? T("Los VODs no tienen chat.") : T("Los clips no tienen chat."));
+                    if (media && !watching_vod) ui_toast(T("Los clips no tienen chat."));
                     else { watch_details = !watch_details; layout_grace = gettime();
                         if (watch_details && !watch_chat_started) { watch_chat_started = 1; chat_start(&pinfo); } }
                 }
@@ -3449,18 +3486,35 @@ int main(int argc, char **argv) {
             if (c_act == 9 || (d & WPAD_BUTTON_2)) { kstream_t c = chan; open_channel(&c, c.slug); }
         }
     }
-    /* HOME / Salir: primero se muestra "Saliendo...", despues se cortan los pedidos de red, se frenan los
-     * hilos de miniaturas y la pantalla se deja en negro (nada a medio dibujar mientras el cargador toma la RAM). */
+    /* HOME / Salir. v1.6: salida ordenada y acotada (cada paso anota cuanto tardo en el log):
+     *  1. el vigilante deja de leer HOME (seguia apretado y lanzaba su propia salida en paralelo) y pone un tope de 9 s;
+     *  2. "Saliendo..." y se cortan los sockets; 3. los hilos de imagenes/emotes terminan y cierran su conexion;
+     *  4. catalogo, chat (y su repeticion de VOD) y reproductor se frenan SIN esperas ciegas (antes kc_stop y la union de
+     *     los hilos de video no tenian limite); 5. audio (ASND_End) y red (wiisocket_deinit) se cierran;
+     *  6. el log se escribe y las tarjetas FAT se desmontan (nada a medio escribir); 7. pantalla en negro y exit() de
+     *     libogc: con el stub del Homebrew Channel vuelve al HBC; sin stub (canal WAD) vuelve al menu de la Wii. */
+    u64 ex0 = gettime();
+    #define EXSTEP(n) dlog("salida: %s (%u ms)", n, (unsigned)ticks_to_millisecs(gettime() - ex0))
+    guard_exit_begin();
+    dlog("salida: pedida desde '%s' (pantalla %d, mirando %d)", guard_get_where(), screen, playing);
     gfx_clear(C_BG);
     wordmark(SCR_W / 2 - 50, 200);
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
     guard_kill_socks(LWP_THREAD_NULL);
-    kc_stop();chat_stop();tp_stop();
-    thumbs_pause(1);
-    dlog("salida");dlog_flush(1);
+    int left = thumbs_shutdown();            EXSTEP("imagenes");
+    kc_stop();                               EXSTEP("catalogo");
+    chat_stop();                             EXSTEP("chat");
+    left += tp_shutdown();                   EXSTEP("reproductor y audio");
+    guard_kill_socks(LWP_THREAD_NULL);
+    if (!left) { sh_net_shutdown();          EXSTEP("red"); }
+    else dlog("salida: %d hilo(s) sin terminar; la red de IOS no se cierra", left);
+    EXSTEP("fin; escribo el log");
+    dlog_flush(1);
     if (atlog) fclose(atlog);
+    if (fat_ok) { fatUnmount("sd:"); fatUnmount("usb:"); }
     gfx_black_now();
     hw_shutdown();
+    if (!guard_exit_claim()) { for (;;) usleep(100000); }   /* el vigilante ya esta en el paso final */
     return 0;
 }

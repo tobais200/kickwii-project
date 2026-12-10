@@ -5,6 +5,9 @@
  * explain the limit rather than looping/repeating or claiming all 18k entries. */
 #include "tv.h"
 #include "catalog.h"
+#include "guard.h"
+#include "dlog.h"
+#include <ogc/lwp_watchdog.h>
 #include <gccore.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +22,7 @@ static mutex_t mutex;
 static int initialized,paused;
 static volatile int cancelled;
 static lwp_t worker=LWP_THREAD_NULL;
+static volatile int worker_done=1;
 static int contains(const char *s,const char *q) {
     if(!q||!*q)return 1;
     for(;*s;s++) {const char *a=s,*b=q;while(*a&&*b&&tolower((unsigned char)*a)==tolower((unsigned char)*b)){a++;b++;}if(!*b)return 1;}
@@ -63,20 +67,27 @@ static void *scan(void *unused) {
         if(done)break;
         usleep(100000); /* bounded cooperative incremental requests */
     }
-    free(page);LWP_MutexLock(mutex);state.running=0;state.done=1;state.gen++;LWP_MutexUnlock(mutex);return NULL;
+    free(page);LWP_MutexLock(mutex);state.running=0;state.done=1;state.gen++;LWP_MutexUnlock(mutex);worker_done=1;return NULL;
 }
 int kc_start(void) {
     if(!initialized){if(LWP_MutexInit(&mutex,false))return 0;initialized=1;}
     LWP_MutexLock(mutex);if(state.started){LWP_MutexUnlock(mutex);return 1;}
     items=calloc(KC_CAP,sizeof(*items));memset(&state,0,sizeof(state));
     if(!items){snprintf(state.error,sizeof(state.error),T("Sin memoria para categorías."));LWP_MutexUnlock(mutex);return 0;}
-    state.started=state.running=1;state.gen=1;cancelled=paused=0;LWP_MutexUnlock(mutex);
+    state.started=state.running=1;state.gen=1;cancelled=paused=0;worker_done=0;LWP_MutexUnlock(mutex);
     if(LWP_CreateThread(&worker,scan,NULL,NULL,192*1024,30)){LWP_MutexLock(mutex);free(items);items=NULL;state.started=state.running=0;snprintf(state.error,sizeof(state.error),T("No se pudo iniciar la carga de categorías."));LWP_MutexUnlock(mutex);return 0;}
     return 1;
 }
 void kc_stop(void) {
     if(!initialized)return;
-    cancelled=1;if(worker!=LWP_THREAD_NULL){LWP_JoinThread(worker,NULL);worker=LWP_THREAD_NULL;}
+    cancelled=1;if(worker!=LWP_THREAD_NULL){
+        /* v1.6: antes LWP_JoinThread sin limite: si el escaneo estaba dentro de un pedido de red, "Saliendo..." quedaba colgado */
+        u64 t0=gettime();int killed=0;
+        while(!worker_done&&ticks_to_millisecs(gettime()-t0)<3500){
+            if(!killed&&ticks_to_millisecs(gettime()-t0)>800){killed=1;guard_kill_socks(worker);}
+            guard_beat();usleep(10000);}
+        if(worker_done){LWP_JoinThread(worker,NULL);worker=LWP_THREAD_NULL;}
+        else{dlog("catalogo: el escaneo no termina; se abandona (no se libera su memoria)");worker=LWP_THREAD_NULL;return;}}
     LWP_MutexLock(mutex);free(items);items=NULL;memset(&state,0,sizeof(state));LWP_MutexUnlock(mutex);
 }
 void kc_pause(int p){if(initialized){LWP_MutexLock(mutex);paused=p;LWP_MutexUnlock(mutex);}}

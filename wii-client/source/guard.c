@@ -37,6 +37,16 @@ static volatile const char *g_where = "inicio";
 static volatile int g_power = 0, g_reset = 0, g_flush_req = 0;
 static volatile int g_test_hang = 0;
 static volatile u32 g_stalls = 0, g_kills = 0;
+/* v1.6: salida. g_exiting = main() empezo a cerrar; g_final = alguien (main o el vigilante) ya esta ejecutando el paso
+ * final (apagar video + exit). Los dos no pueden correr a la vez: antes, con HOME todavia apretado, el vigilante veia
+ * "hilo principal sin latido" mientras main cerraba hilos y lanzaba su propia salida de emergencia en paralelo. */
+static volatile int g_exiting = 0, g_final = 0;
+static volatile u64 g_exit_t0 = 0;
+#define EXIT_DEADLINE_MS 9000
+static int claim_final(void) { u32 l; int ok; _CPU_ISR_Disable(l); ok = !g_final; g_final = 1; _CPU_ISR_Restore(l); return ok; }
+void guard_exit_begin(void) { g_exit_t0 = gettime(); g_exiting = 1; }
+/* main() ya cerro todo: reclama el paso final. 0 = el vigilante ya lo esta haciendo (esperar). */
+int guard_exit_claim(void) { return claim_final(); }
 
 /* ---- registro de sockets abiertos por curl (todos los hilos salvo el video, que tiene el suyo) */
 #define GSOCK 24
@@ -123,6 +133,7 @@ __attribute__((weak)) void tp_guard_info(char *o, int n) { if (n) o[0] = 0; }
 
 void gfx_black_now(void);
 static void emergency(const char *why) {
+    if (!claim_final()) return;   /* otro camino ya esta saliendo */
     dlog("VIGILANTE UI: salida de emergencia (%s) trabado en '%s'", why, (const char *)g_where);
     g_flush_req = 1;
     for (int i = 0; i < 6 && g_flush_req; i++) usleep(100000);
@@ -139,11 +150,12 @@ static void *guard_thread(void *a) {
     int stage = 0;
     while (1) {
         usleep(100000);
-        if (g_power) {
+        if (g_power && claim_final()) {
             dlog("VIGILANTE UI: boton POWER: apagando");
             g_flush_req = 1; for (int i = 0; i < 6 && g_flush_req; i++) usleep(100000);
             SYS_ResetSystem(SYS_POWEROFF, 0, 0);
         }
+        if (g_exiting && !g_final && ticks_to_millisecs(gettime() - g_exit_t0) >= EXIT_DEADLINE_MS) emergency("la salida tardo mas de 9 s");
         if (g_reset) emergency("RESET");
         u32 hb = g_hb; u64 now = gettime();
         if (hb != last) {
@@ -157,7 +169,7 @@ static void *guard_thread(void *a) {
             continue;
         }
         u32 ms = ticks_to_millisecs(now - last_t);
-        if (ms >= 2000) {
+        if (ms >= 2000 && !g_exiting) {   /* cerrando: HOME sigue apretado, no es una segunda salida */
             WPAD_ScanPads(); PAD_ScanPads();
             u32 w = WPAD_ButtonsDown(0) | WPAD_ButtonsHeld(0);
             if ((w & (WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_HOME)) || (PAD_ButtonsHeld(0) & PAD_BUTTON_START) ) emergency("HOME");

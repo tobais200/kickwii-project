@@ -260,6 +260,7 @@ static void em_load(const char *slug) {
  * Los "solo suscriptores" quedan marcados con candado salvo que seas suscriptor/dueño
  * (visto en tus insignias del chat); se pueden insertar igual, Kick decide. */
 int emote_pick(const char *slug, char *out, int cap) {
+    emote_prewarm();
     if (!em_n || strcmp(em_slug, slug ? slug : "")) em_load(slug);
     else { unsigned long ids[48]; char names[48][32]; int n = chat_seen_emotes(ids, names, 48); for (int i = 0; i < n; i++) em_add(ids[i], names[i], 1, 0); }
     if (!em_n) { sui_message(T("Emotes"), T("No se pudieron cargar emotes de este canal y todavía no apareció ninguno en el chat.")); return 0; }

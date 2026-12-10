@@ -10,6 +10,8 @@ void guard_curl(void *curl);           /* sockets de curl registrados + latido e
 void guard_sock_add(int fd);
 void guard_sock_del(int fd);
 int  guard_kill_socks(lwp_t owner);    /* LWP_THREAD_NULL = todos */
+void guard_exit_begin(void);           /* v1.6: main() empieza a cerrar (el vigilante deja de leer HOME; tope de 9 s) */
+int  guard_exit_claim(void);           /* 1 = main hace el paso final; 0 = el vigilante ya sale */
 void guard_test_hang(int on);          /* solo con -DGUARD_TEST */
 u32  guard_stall_count(void);
 #endif

@@ -234,7 +234,9 @@ typedef struct {
     char av2[200], av3[200];   /* v1.5: avatares de otros canales participantes (superpuestos en la tarjeta en vivo) */
 } kevx_t;
 typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
-void tp_note_ptr(void);   /* v1.6: cuenta movimientos del puntero (registro TIRONES) */
+void tp_note_ptr(void);
+int  tp_shutdown(void);                   /* v1.6: salida: frena el reproductor sin esperas ciegas; devuelve hilos sin terminar */
+void sh_net_shutdown(void);               /* v1.6: salida: cierra la red (wiisocket) si ningun hilo la esta usando */   /* v1.6: cuenta movimientos del puntero (registro TIRONES) */
 int  kw_events(klist_t *out, char *err, int esz);
 extern kevx_t kw_evx[KEV_OUT];   /* paralelo a la lista que devuelve kw_events */
 /* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */
@@ -265,7 +267,7 @@ int  kw_clip_playlist(const char *slug, const kclip_t *c, char **pl, char *err, 
 /* ---- VODs (emisiones pasadas) del canal: api/v2 + web.kick.com/api/v1 ---- */
 #define KVOD_MAX 24
 typedef struct {
-    char id[40], title[160], created[32], thumb[768], src[300];
+    char id[40], title[160], created[32], start[32], thumb[768], src[300];
     int  duration, views, mature, playable;
 } kvod_t;
 typedef struct { kvod_t v[KVOD_MAX]; int n, hidden; char slug[48]; } kvodlist_t;
@@ -290,6 +292,7 @@ void chat_test_inject(void);            /* chat.c */
 int chat_rich(const void *font, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw);
 void chat_start(const kstream_t *s);
 void chat_stop(void);
+void chat_arm_replay(unsigned long channel_id, const char *start_time, int duration);   /* v1.6: el proximo chat_start() muestra el chat de un VOD (0 = chat en vivo) */
 int chat_gen(void);
 int chat_get(tchat_t *out,int max);
 const char *chat_status(void);
@@ -332,6 +335,10 @@ void thumbs_pause(int p);                 /* 1 = no bajar nada (video a pantalla
 const kimg_t *thumb_get(const char *path); /* NULL si todavia no esta; la pide */
 const kimg_t *emote_get(const char *url);  /* cola de emotes del chat (tambien durante el video) */
 void thumbs_flush(void);                  /* cambia el servidor: vaciar */
+extern volatile int in_home_latch;        /* v1.6: HOME consumido por un pedido de red interrumpido; main lo trata como HOME */
+void emote_prewarm(void);                 /* v1.6: abre las conexiones de los hilos de imagenes antes de que la grilla las pida */
+void thumbs_boost(int on);                /* v1.6: selector de emotes abierto: hilos de imagenes con mas prioridad */
+int  thumbs_shutdown(void);               /* v1.6: salida: termina los hilos de imagenes (acotado); devuelve los que no terminaron */
 void thumbs_trim(u32 keep_bytes);         /* interfaz nueva: soltar lo que no esta a la vista */
 int  thumbs_pending(void);
 void thumbs_frame(void);

@@ -255,6 +255,24 @@ done:
     free(cv); free(prev); free(lz); free(idx); free(prefix); free(suffix); free(stack);
     return frames;
 }
+/* v1.6: 1 si el primer cuadro de un GIF (posiblemente cortado por un pedido con Range) esta completo en d[0..n) */
+int image_gif_first_complete(const unsigned char *d, unsigned n) {
+    unsigned pos = 13;
+    if (n < 13 || memcmp(d, "GIF8", 4)) return 0;
+    if (d[10] & 0x80) pos += 3u << ((d[10] & 7) + 1);
+    while (pos < n) {
+        if (d[pos] == 0x21) { pos += 2; while (pos < n && d[pos]) pos += d[pos] + 1; pos++; }
+        else if (d[pos] == 0x2C) {
+            if (pos + 10 > n) return 0;
+            int lf = d[pos + 9]; pos += 10;
+            if (lf & 0x80) pos += 3u << ((lf & 7) + 1);
+            pos++;
+            while (pos < n && d[pos]) pos += d[pos] + 1;
+            return pos < n;   /* el terminador (bloque de largo 0) llego */
+        } else return 0;
+    }
+    return 0;
+}
 /* primer cuadro como imagen estatica (lo transparente queda con el fondo del chat) */
 static int argb_bg_out(const u32 *cv, int w, int h, kimg_t *out) {
     unsigned char *rgb = malloc((size_t)w * h * 3);

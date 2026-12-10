@@ -684,7 +684,9 @@ static int load_vods(const char *slug, char *err, int esz) {
         snprintf(o->id, sizeof(o->id), "%s", id);
         jcopy(e, "session_title", o->title, sizeof(o->title));
         jcopy(e, "created_at", o->created, sizeof(o->created));
-        if (!o->created[0]) jcopy(e, "start_time", o->created, sizeof(o->created));
+        jcopy(e, "start_time", o->start, sizeof(o->start));   /* v1.6: origen del chat del VOD */
+        if (!o->created[0]) snprintf(o->created, sizeof(o->created), "%s", o->start);
+        if (!o->start[0]) snprintf(o->start, sizeof(o->start), "%s", o->created);
         jcopy(jget(e, "thumbnail"), "src", o->thumb, sizeof(o->thumb));
         if (o->thumb[0] && strncmp(o->thumb, "https://", 8)) o->thumb[0] = 0;
         snprintf(o->src, sizeof(o->src), "%s", src);

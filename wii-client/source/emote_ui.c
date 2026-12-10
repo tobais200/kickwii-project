@@ -6,6 +6,7 @@
 #include <string.h>
 #include "tv.h"
 #include "gfx.h"
+#include "dlog.h"
 #include <ogc/lwp_watchdog.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
@@ -208,6 +209,9 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     if (grp >= ng || !cnt[grp]) for (grp = 0; grp < ng && !cnt[grp]; grp++) ;
     if (grp >= ng) return -1;
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
+    /* v1.6: medicion del tiempo hasta llenar una pagina (se anota en el registro: "EMOTES: ..."). */
+    u64 pg_t0 = gettime(); int pg_key = -1, pg_done = 0, pg_next = 0;
+    thumbs_boost(1);
     while (SYS_MainLoop() && !done) {
         u32 d = in_poll();
         int key, m = 0, hov_any = 0;
@@ -241,6 +245,8 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             tx += tw + 6;
         }
         /* grilla */
+        int pg_vis = 0, pg_ok = 0;
+        if (pg_key != grp * 1000 + top) { pg_key = grp * 1000 + top; pg_t0 = gettime(); pg_done = 0; pg_next = 5000; }
         gfx_rrect(gx - 6, gy - 6, cols * cell + 12, rows * cell + 12, 10, 0x0B0B0E, 255);
         for (int r = 0; r < rows; r++) for (int c = 0; c < cols; c++) {
             int k = (top + r) * cols + c;
@@ -251,6 +257,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             if (hov) { sel = k; hov_any = 1; }
             if (k == sel) { gfx_rrect(x, y, cell - 2, cell - 2, 8, C_PANEL2, 255); gfx_rframe(x, y, cell - 2, cell - 2, 8, 2, C_ACCENT, 255); }
             char url[200]; const kimg_t *im = emote_url(e->id, url, sizeof url) ? emote_get(url) : NULL;
+            pg_vis++; if (im && im->h > 0) pg_ok++;
             if (im && im->h > 0) {
                 int h = 32, w = im->w * 32 / im->h; if (w > cell - 8) { w = cell - 8; h = im->h * w / im->w; }
                 gfx_blit_scaled(im->px, im->w, im->h, x + (cell - 2 - w) / 2, y + (cell - 2 - h) / 2, w, h);
@@ -259,6 +266,16 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
             }
             if (e->locked) { gfx_rect_a(x + 2, y + 2, cell - 6, cell - 6, 0, 110); gfx_icon(IC_LOCK, x + cell - 13, y + 11, 12, C_WARN); }
             if (hov && (d & WPAD_BUTTON_A) && !UI.consumed) { res = idx[k]; done = 1; }
+        }
+        if (!pg_done && pg_vis) {
+            unsigned ms = (unsigned)ticks_to_millisecs(gettime() - pg_t0);
+            if (pg_ok == pg_vis) { pg_done = 1; dlog("EMOTES: pagina (grupo %d, fila %d) completa: %d/%d imagenes en %u ms", grp, top, pg_ok, pg_vis, ms); }
+            else if ((int)ms >= pg_next) { dlog("EMOTES: pagina (grupo %d, fila %d) %d/%d imagenes a los %u ms", grp, top, pg_ok, pg_vis, ms); pg_next += 5000; }
+        }
+        /* v1.6: ya con la pagina pedida, se adelantan las imagenes de la pagina siguiente (si se baja una fila, ya estan) */
+        for (int r = rows; r < 2 * rows; r++) for (int c = 0; c < cols; c++) {
+            int k = (top + r) * cols + c; if (k >= m) break;
+            char url[200]; if (emote_url(it[idx[k]].id, url, sizeof url)) (void)emote_get(url);
         }
         /* desplazamiento con el puntero */
         int ax = gx + cols * cell + 12;
@@ -282,6 +299,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
         if (!done && (d & WPAD_BUTTON_A) && !UI.consumed && m > 0 && !hov_any) { res = idx[sel]; done = 1; }
         if (ng2 != grp) { grp = ng2; sel = 0; top = 0; }
     }
+    thumbs_boost(0);
     if (sel_io) *sel_io = sel;
     { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
     return res;

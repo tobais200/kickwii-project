@@ -45,7 +45,10 @@ static size_t sh_write_cb(char *ptr, size_t size, size_t nmemb, void *ud) {
 static int sh_progress_cb(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_t e) {
     (void)c; (void)a; (void)b; (void)d; (void)e;
     ui_busy_tick();
-    return (in_poll() & WPAD_BUTTON_HOME) ? 1 : 0;
+    /* v1.6: el HOME que corta un pedido de red no se perdia solo el pedido: in_poll() ya consumio el flanco y el bucle
+     * principal nunca lo veia (hacia falta apretar HOME otra vez). Se deja anotado para que salga. */
+    if (in_poll() & WPAD_BUTTON_HOME) { in_home_latch = 1; return 1; }
+    return 0;
 }
 
 /* Sin red (p. ej. Wii mini sin adaptador LAN USB) cada intento de net_init puede tardar varios segundos:
@@ -72,6 +75,13 @@ int sh_net_ready(void) {
     return net_ok;
 }
 int sh_net_up(void) { return net_ok; }
+/* v1.6: salida. Cierra la red de IOS solo si nadie la esta usando ni iniciando (un wiisocket_deinit con un hilo dentro
+ * de una llamada de IOS puede no volver). Sin esto el socket de IOS quedaba abierto al salir. */
+void sh_net_shutdown(void) {
+    if (!net_ok || net_busy) return;
+    net_ok = 0;
+    wiisocket_deinit();
+}
 void sh_net_retry(void) { if (!net_hold) net_fail_t = 0; }
 void sh_net_hold(int on) { net_hold = on; }
 

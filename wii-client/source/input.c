@@ -169,6 +169,7 @@ void in_flush(void) {
 #ifdef KTV_DEMO
 u64 demo_noir_until = 0;
 #endif
+volatile int in_home_latch = 0;   /* HOME visto por quien consumio el flanco (pedidos de red del hilo principal) */
 u32 in_poll(void) {
     if (input_owner == LWP_THREAD_NULL) input_owner = LWP_GetSelf();
     if (LWP_GetSelf() != input_owner) return 0;

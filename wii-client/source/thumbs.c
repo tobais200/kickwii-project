@@ -31,6 +31,7 @@
 #include <curl/curl.h>
 #include "tv.h"
 #include "guard.h"
+#include "dlog.h"
 #include "image_decode.h"
 #include "clock_sync.h"
 #ifndef BENCH_WAIT
@@ -67,11 +68,11 @@ typedef struct {
     kimg_t img;
     kanim_t *anim; int anim_want, anim_st; u32 anim_used, anim_retry;
 } slot_t;
-typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active; int id; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
+typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int active, exited; int id; lwp_t th; char eb[CURL_ERROR_SIZE]; } worker_t;
 static slot_t slots[NSLOT];
 static worker_t workers[NWORK];
 static mutex_t mtx;
-static volatile int paused = 0, gen = 0;
+static volatile int paused = 0, gen = 0, w_quit = 0;   /* w_quit: la app esta saliendo, los hilos terminan */
 static u32 tick = 0, seqn = 0;
 static char cache_dir[112];
 static int cache_state = 0;   /* 0 sin probar, 1 ok, -1 sin dispositivo */
@@ -323,10 +324,13 @@ typedef struct { int epoch, emote; } prog_t;
 static int image_progress(void *v, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
     (void)a; (void)b; (void)c; (void)d;
     prog_t *p = (prog_t *)v;
-    return (paused && !p->emote) || p->epoch != gen;
+    return (paused && !p->emote) || p->epoch != gen || w_quit;
 }
-static int net_get(worker_t *w, const char *url, int epoch, int emote, long *code_out) {
+static int net_get_r(worker_t *w, const char *url, int epoch, int emote, long *code_out, int range_end);
+static int net_get(worker_t *w, const char *url, int epoch, int emote, long *code_out) { return net_get_r(w, url, epoch, emote, code_out, 0); }
+static int net_get_r(worker_t *w, const char *url, int epoch, int emote, long *code_out, int range_end) {
     char eb[CURL_ERROR_SIZE]; long code = 0; prog_t pr = { epoch, emote };
+    if (w_quit) return 0;
     if (!w->c) {
         w->c = curl_easy_init();
         if (!w->c) return 0;
@@ -349,6 +353,8 @@ static int net_get(worker_t *w, const char *url, int epoch, int emote, long *cod
     curl_easy_setopt(c, CURLOPT_MAXCONNECTS, 4L);
     w->lim = emote ? EMOTE_MAX : MAXIMG;
     curl_easy_setopt(c, CURLOPT_MAXFILESIZE, (long)w->lim);
+    if (range_end > 0) { char rg[32]; snprintf(rg, sizeof rg, "0-%d", range_end - 1); curl_easy_setopt(c, CURLOPT_RANGE, rg); }
+    else curl_easy_setopt(c, CURLOPT_RANGE, NULL);   /* el handle es persistente: no heredar el Range del pedido anterior */
     w->n = 0;
     int res = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
@@ -360,7 +366,7 @@ static int net_get(worker_t *w, const char *url, int epoch, int emote, long *cod
     TLOG("w%d net http=%ld curl=%d bytes=%d newconn=%ld tcp=%.0fms tls=%.0fms total=%.0fms %s", w->id, code, res, w->n, nc, tc * 1000, ta * 1000, tt * 1000, url);
 #endif
     if (res != CURLE_OK) { curl_easy_cleanup(w->c); w->c = NULL; }   /* conexion rota: empezar limpio */
-    return res == CURLE_OK && code == 200 && w->n >= 8;
+    return res == CURLE_OK && (code == 200 || (range_end > 0 && code == 206)) && w->n >= 8;
 }
 static int decode_buf(const unsigned char *buf, int n, kimg_t *out) {
     if (n < 8) return 0;
@@ -421,6 +427,33 @@ static int fetch_anim(worker_t *w, const char *url, kimg_t *out, kanim_t **anim,
     *anim = a;
     return out->px != NULL;
 }
+/* v1.6: emote del SELECTOR (grilla del teclado), 32 px de alto. Antes se bajaba el /fullsize (112 px; GIF/PNG de 30 a 500 KB
+ * en los globales) de cada celda: una pagina de 50 podia ser de 5 a 10 MB. Ahora: 1) /static (WebP de 56 px, ~1,5 KB;
+ * existe en los emotes de canal), 2) si no existe (403: globales y emojis) el /fullsize pero solo los primeros 64 KB (Range):
+ * alcanza para el primer cuadro de un GIF; si el archivo no es un GIF o el cuadro queda cortado, se baja entero. */
+#define PICKER_RANGE 65536
+static int fetch_picker(worker_t *w, const char *url, kimg_t *out, int epoch, int dok) {
+    char full[900]; long code = 0; const char *p = strstr(url, "/static");
+    snprintf(full, sizeof full, "%.*s/fullsize", (int)(p - url), url);
+    int got = net_get(w, url, epoch, 2, &code), via = 0;
+    if (got && decode_buf(w->buf, w->n, out)) via = 1;
+    else {
+        if (got) { free(out->px); out->px = NULL; }
+        if (epoch != gen) return 0;
+        got = net_get_r(w, full, epoch, 2, &code, PICKER_RANGE);
+        if (got && w->n >= PICKER_RANGE) {   /* cortado: solo sirve un GIF con el primer cuadro completo */
+            if (memcmp(w->buf, "GIF8", 4) || !image_gif_first_complete(w->buf, w->n)) got = net_get(w, full, epoch, 2, &code);
+        }
+        if (got && decode_buf(w->buf, w->n, out)) via = 2;
+        else if (got && out->px) { free(out->px); out->px = NULL; }
+    }
+    if (!via) return 0;
+    TLOG("w%d picker via=%d bytes=%d %dx%d %s", w->id, via, w->n, out->w, out->h, url);
+    shrink_emote(out);
+    if (dok) disk_save(url, w->buf, w->n, out);
+    if (w->cap > 512 * 1024) { unsigned char *nb = realloc(w->buf, 256 * 1024); if (nb) { w->buf = nb; w->cap = 256 * 1024; } }
+    return 1;
+}
 static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int emote, int skip_primary);
 static int fetch_img(worker_t *w, const char *url, kimg_t *out, int epoch, int emote) { return fetch_img2(w, url, out, epoch, emote, 0); }
 static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int emote, int skip_primary) {
@@ -432,6 +465,7 @@ static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int 
         TLOG("w%d disk ok=%d bytes=%d %dx%d %ums %s", w->id, ok, w->n, out->w, out->h, (unsigned)ticks_to_millisecs(gettime() - s0), url);
         if (ok) { if (emote) shrink_emote(out); return 1; }
     }
+    if (emote == 2 && !skip_primary && starts(url, "https://files.kick.com/emotes/")) { const char *q = strstr(url, "/static"); if (q && !q[7]) return fetch_picker(w, url, out, epoch, dok); }
     rewrite(url, u1, sizeof(u1), u2, sizeof(u2));
     if (skip_primary && !u2[0]) return 0;
     int got = skip_primary ? 0 : net_get(w, u1, epoch, emote, &code);
@@ -455,7 +489,7 @@ static int pending_locked(void) {
 static void *thread(void *a) {
     worker_t *w = (worker_t *)a;
     int idle_logged = 1; (void)idle_logged;
-    while (1) {
+    while (!w_quit) {
         int i, pick = -1, g;
         char url[940];
         LWP_MutexLock(mtx);
@@ -524,6 +558,8 @@ static void *thread(void *a) {
         LWP_MutexUnlock(mtx);
         usleep(emote ? 20000 : 2000);   /* emotes: dejar respirar al video/chat */
     }
+    if (w->c) { curl_easy_cleanup(w->c); w->c = NULL; }   /* cierra la conexion keep-alive (el socket) antes de salir */
+    w->active = 0; w->exited = 1;
     return NULL;
 }
 
@@ -555,6 +591,33 @@ void thumbs_init(void) {
 static int any_active(int normal_only) {
     for (int i = 0; i < NWORK; i++) if (workers[i].active == 1 || (!normal_only && workers[i].active)) return 1;
     return 0;
+}
+/* v1.6: salida de la app. Los hilos de imagenes (tambien los de emotes, que siguen aunque thumbs_pause(1)) terminan y
+ * cierran su conexion; espera acotada (a los 700 ms se cortan sus sockets). Devuelve cuantos no terminaron. */
+/* v1.6: mientras el selector de emotes esta abierto el video no se dibuja: los hilos de imagenes pasan a prioridad 58
+ * (los del video estan en 50-56; el principal en 64) para que bajar/decodificar emotes no quede relegado a las migas de CPU. */
+/* v1.6: calienta las conexiones TLS de los 3 hilos hacia files.kick.com mientras el hilo principal baja la lista de emotes
+ * (3 apretones de manos TLS en la CPU de la Wii son varios segundos que antes empezaban recien al abrirse la grilla). */
+static const kimg_t *get_impl(const char *path, int emote);
+void emote_prewarm(void) {
+    static const char *const u[NWORK] = { "https://files.kick.com/emotes/1/static", "https://files.kick.com/emotes/2/static", "https://files.kick.com/emotes/3/static" };
+    for (int i = 0; i < NWORK; i++) (void)get_impl(u[i], 2);
+}
+void thumbs_boost(int on) {
+    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 58 : 30);
+}
+int thumbs_shutdown(void) {
+    w_quit = 1;
+    u64 t0 = gettime(); int killed = 0, left = 0;
+    for (;;) {
+        left = 0; for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL && !workers[i].exited) left++;
+        u32 ms = ticks_to_millisecs(gettime() - t0);
+        if (!left || ms > 2500) break;
+        if (ms > 700 && !killed) { killed = 1; for (int i = 0; i < NWORK; i++) if (!workers[i].exited && workers[i].th != LWP_THREAD_NULL) guard_kill_socks(workers[i].th); }
+        guard_beat(); usleep(10000);
+    }
+    if (left) dlog("miniaturas: %d hilo(s) no terminaron en %u ms", left, (unsigned)ticks_to_millisecs(gettime() - t0));
+    return left;
 }
 void thumbs_pause(int p) {
     LWP_MutexLock(mtx); paused = p; LWP_MutexUnlock(mtx);

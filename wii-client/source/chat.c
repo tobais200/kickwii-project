@@ -16,6 +16,7 @@
 #include "guard.h"
 #include "dlog.h"
 #include <strings.h>
+#include <curl/curl.h>
 #define NMSG 24
 static tchat_t ring[NMSG];static int head,count,mtx_ok;
 static volatile int run,gen;static mutex_t mtx;static lwp_t th=LWP_THREAD_NULL;
@@ -278,14 +279,163 @@ static int stop_bounded(lwp_t *t,volatile int *runflag,volatile int *done,lwp_t 
   guard_beat();usleep(10000);}
  LWP_JoinThread(*t,NULL);*t=LWP_THREAD_NULL;return 1;}
 static int reap(lwp_t *zombie,volatile int *done){if(*zombie==LWP_THREAD_NULL)return 1;if(!*done)return 0;LWP_JoinThread(*zombie,NULL);*zombie=LWP_THREAD_NULL;dlog("chat: el hilo abandonado termino");return 1;}
+static void rp_halt(void);
 static void notices_stop(void){stop_bounded(&nth,&nrun,&nth_done,&nth_zombie,"chat_stop/avisos");}
 static void notices_start(unsigned long b){notices_stop();if(!reap(&nth_zombie,&nth_done))return;const char*r=auth_relay();if(!b||!r||!r[0]||strlen(r)>=sizeof(nrelay))return;snprintf(nrelay,sizeof(nrelay),"%s",r);nb=b;nrun=1;nth_done=0;if(LWP_CreateThread(&nth,notice_thread,NULL,NULL,160*1024,40)<0){nrun=0;nth_done=1;nth=LWP_THREAD_NULL;}}
-void chat_stop(void){pending_start=0;poll_cancel=1;connected=0;notices_stop();stop_bounded(&th,&run,&th_done,&th_zombie,"chat_stop/chat");guard_where("loop");}
+void chat_stop(void){pending_start=0;poll_cancel=1;connected=0;rp_halt();notices_stop();stop_bounded(&th,&run,&th_done,&th_zombie,"chat_stop/chat");guard_where("loop");}
 /* hilo principal, cada cuadro (chat_get): arranca el chat que quedo esperando a un zombi */
 static void chat_retry_pending(void);
+static void rp_launch(void);
+static int rp_mode;
 void chat_start(const kstream_t *s){chat_stop();
+ if(rp_mode){rp_launch();return;}
  if(!reap(&th_zombie,&th_done)){pending_s=*s;pending_start=1;snprintf(status,sizeof(status),T("Chat: cerrando la conexión anterior..."));connected=0;return;}if(!mtx_ok){LWP_MutexInit(&mtx,false);mtx_ok=1;}clear_messages();poll_clear();poll_cancel=0;snprintf(cslug,sizeof(cslug),"%s",s->slug);my_badges=0;LWP_MutexLock(mtx);emo_n=0;LWP_MutexUnlock(mtx);snprintf(me,sizeof(me),"%s",auth_login());notices_start(s->broadcaster_user_id);channel_id=s->channel_id;room_id=s->chatroom_id;if(!channel_id||!room_id){snprintf(status,sizeof(status),T("Chatroom no disponible"));connected=0;return;}run=1;th_done=0;if(LWP_CreateThread(&th,chat_thread,NULL,NULL,192*1024,48)<0){run=0;th_done=1;th=LWP_THREAD_NULL;}}
 static void chat_retry_pending(void){if(pending_start&&th_done&&th==LWP_THREAD_NULL){kstream_t s=pending_s;pending_start=0;chat_start(&s);}}
+
+/* ---------------------------------------------------------------- v1.6: chat de un VOD (repeticion)
+ * Kick no tiene un endpoint de "chat del VOD": el reproductor web pide los mensajes del canal alrededor de la hora
+ * real de cada momento del VOD (api/v2/channels/<id>/messages?cursor=<microsegundos UTC>; devuelve hasta 25 mensajes
+ * ANTERIORES a ese instante, del mas nuevo al mas viejo, con color, insignias y emotes como el chat en vivo).
+ * Hora real = inicio de la emision (start_time) + posicion del VOD. Un hilo baja ventanas de 10 s por delante de
+ * la reproduccion (hasta 3 paginas por ventana), las guarda en un buffer chico (RP_MAX) y las muestra en el mismo
+ * anillo del chat en vivo cuando la posicion las alcanza. Al buscar (seek) hacia atras o lejos se vacia todo y se
+ * carga el contexto de los ultimos 20 s. En pausa no avanza. En chats muy rapidos se muestra una muestra de cada
+ * ventana (3 paginas = 75 mensajes por 10 s). Sin mensajes en el rango del VOD: aviso corto. */
+#define RP_MAX 160
+#define RP_WIN 10      /* segundos por ventana */
+#define RP_AHEAD 14    /* cuanto por delante de la reproduccion se baja */
+typedef struct { long long t; char name[28], text[200], color[16], id[48]; unsigned long uid; int badge; } rpmsg_t;
+static rpmsg_t rp_buf[RP_MAX]; static int rp_n;
+static volatile int rp_run, rp_done = 1, rp_cancel; static lwp_t rp_th = LWP_THREAD_NULL, rp_zom = LWP_THREAD_NULL;
+static unsigned long rp_cid; static long long rp_t0; static int rp_dur;
+static long long rp_epoch(const char *t) { int Y, M, D, h = 0, m = 0, sc = 0; if (!t || sscanf(t, "%d-%d-%d%*c%d:%d:%d", &Y, &M, &D, &h, &m, &sc) < 3) return 0; return sh_clock_epoch(Y, M, D, h, m, sc); }
+/* pide una pagina anterior a `cursor_us`; agrega al buffer los mensajes de [lo, hi). Devuelve el cursor siguiente
+ * (microsegundos, 0 si no hay mas), -1 si fallo. *minT = el mensaje mas viejo de la pagina, *any = cantidad de mensajes de la pagina */
+/* un solo handle de curl para todo el hilo (keep-alive: un apretón de manos TLS en toda la repeticion, no uno por pagina) */
+#define RP_MAXRESP (96 * 1024)
+static CURL *rp_c; static char *rp_data; static size_t rp_len, rp_cap;
+static size_t rp_wr(char *p, size_t sz, size_t n, void *u) {
+    (void)u; size_t k = sz * n;
+    if (rp_len + k + 1 > RP_MAXRESP) return 0;
+    if (rp_len + k + 1 > rp_cap) { size_t nc = rp_cap ? rp_cap * 2 : 32 * 1024; while (nc < rp_len + k + 1) nc *= 2; char *nb = realloc(rp_data, nc); if (!nb) return 0; rp_data = nb; rp_cap = nc; }
+    memcpy(rp_data + rp_len, p, k); rp_len += k; rp_data[rp_len] = 0; return k;
+}
+static int rp_prog(void *u, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) { (void)u; (void)a; (void)b; (void)c; (void)d; return rp_cancel; }
+static long rp_get(const char *url) {   /* codigo HTTP (200 = ok) o -1; la respuesta queda en rp_data */
+    char eb[CURL_ERROR_SIZE]; long code = 0; eb[0] = 0;
+    rp_len = 0; if (rp_data) rp_data[0] = 0;
+    if (!sh_net_ready()) return -1;
+    if (!rp_c && !(rp_c = curl_easy_init())) return -1;
+    sh_curl_common(rp_c, eb);
+    curl_easy_setopt(rp_c, CURLOPT_URL, url); curl_easy_setopt(rp_c, CURLOPT_HTTPGET, 1L); curl_easy_setopt(rp_c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(rp_c, CURLOPT_NOPROGRESS, 0L); curl_easy_setopt(rp_c, CURLOPT_XFERINFOFUNCTION, rp_prog); curl_easy_setopt(rp_c, CURLOPT_XFERINFODATA, NULL);
+    curl_easy_setopt(rp_c, CURLOPT_WRITEFUNCTION, rp_wr); curl_easy_setopt(rp_c, CURLOPT_WRITEDATA, NULL);
+    curl_easy_setopt(rp_c, CURLOPT_TIMEOUT, 15L); curl_easy_setopt(rp_c, CURLOPT_CONNECTTIMEOUT, 8L); curl_easy_setopt(rp_c, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(rp_c, CURLOPT_RANGE, NULL);
+    int res = curl_easy_perform(rp_c);
+    curl_easy_getinfo(rp_c, CURLINFO_RESPONSE_CODE, &code);
+    if (res != CURLE_OK) { curl_easy_cleanup(rp_c); rp_c = NULL; return -1; }
+    return code;
+}
+static void rp_net_close(void) { if (rp_c) { curl_easy_cleanup(rp_c); rp_c = NULL; } free(rp_data); rp_data = NULL; rp_len = rp_cap = 0; }
+static long long rp_page(long long cursor_us, long long lo, long long hi, long long *minT, long long *maxT, int *any) {
+    char url[160];
+    snprintf(url, sizeof url, "https://kick.com/api/v2/channels/%lu/messages?cursor=%lld", rp_cid, cursor_us);
+    long hc = rp_get(url);
+    sh_resp_t r; memset(&r, 0, sizeof r); r.res = hc < 0 ? 1 : 0; r.code = hc; r.data = rp_data;
+    long long next = -1; *any = 0; *minT = 0; *maxT = 0;
+    if (r.res == 0 && r.code == 200 && r.data && *jws(r.data) == '{') {
+        const char *d = jget(jws(r.data), "data"), *arr = d ? jget(d, "messages") : NULL, *e; const char *cu = d ? jget(d, "cursor") : NULL;
+        next = 0;
+        if (cu && !jis_null(cu)) { char cb[40]; if (*jws(cu) == '"') { jstr(cu, cb, sizeof cb); next = strtoll(cb, NULL, 10); } else next = jnum(cu); }
+        for (e = arr ? jarr_first(arr) : NULL; e; e = jarr_next(e)) {
+            char ts[40], type[16]; copy_field(e, "created_at", ts, sizeof ts);
+            long long t = rp_epoch(ts); if (!t) continue;
+            (*any)++; if (!*minT || t < *minT) *minT = t; if (t > *maxT) *maxT = t;
+            copy_field(e, "type", type, sizeof type);
+            if (type[0] && strcmp(type, "message") && strcmp(type, "reply")) continue;
+            if (t < lo || t >= hi || rp_n >= RP_MAX) continue;
+            rpmsg_t m; memset(&m, 0, sizeof m); m.t = t;
+            copy_field(jget(e, "sender"), "username", m.name, sizeof m.name); copy_field(e, "content", m.text, sizeof m.text);
+            copy_field(jpath(e, "sender.identity"), "color", m.color, sizeof m.color); copy_field(e, "id", m.id, sizeof m.id);
+            const char *sid = jpath(e, "sender.id"); m.uid = sid && !jis_null(sid) ? (unsigned long)jnum(sid) : 0; m.badge = badge_bits(jpath(e, "sender.identity"));
+            if (!m.name[0] || !m.text[0]) continue;
+            int dup = 0; for (int k = 0; k < rp_n; k++) if (!strcmp(rp_buf[k].id, m.id) && m.id[0]) { dup = 1; break; }
+            if (dup) continue;
+            int k = rp_n++; while (k > 0 && rp_buf[k - 1].t > m.t) { rp_buf[k] = rp_buf[k - 1]; k--; } rp_buf[k] = m;   /* ordenado por hora */
+        }
+    }
+    return next;
+}
+static int rp_window(long long lo, long long hi) {   /* 1 = ventana pedida (aunque este vacia), 0 = fallo de red */
+    long long cur = hi * 1000000LL, minT, maxT; int any, pages = 0, ok = 0;
+    while (rp_run && pages < 3) {
+        long long nx = rp_page(cur, lo, hi, &minT, &maxT, &any); pages++;
+        if (nx < 0) break;
+        ok = 1;
+        if (!any || !nx || minT < lo || nx >= cur) break;
+        cur = nx;
+    }
+    return ok;
+}
+static void rp_sleep(int ms) { for (int k = 0; k < ms / 20 && rp_run; k++) usleep(20000); }
+static void *rp_body(void *u) {
+    (void)u;
+    long long T, last = -1, fetched_hi = 0; int fails = 0, nodata_checked = 0;
+    while (rp_run) {
+        T = rp_t0 + (long long)tp_position();
+        if (!nodata_checked) {   /* hay chat guardado de esta emision? mira la pagina mas nueva del rango del VOD */
+            long long minT, maxT; int any; long long end = rp_t0 + (rp_dur > 0 ? rp_dur : 3600) + 30;
+            long long nx = rp_page(end * 1000000LL, 1LL << 62, 1LL << 62, &minT, &maxT, &any);   /* solo mide: no guarda nada */
+            if (nx >= 0) {
+                nodata_checked = 1;
+                if (!any || maxT < rp_t0 - 60) {   /* ningun mensaje, o el ultimo es de antes de la emision */
+                    dlog("chat VOD: sin mensajes en el rango (%d en la pagina, el mas nuevo %lld, inicio %lld)", any, maxT, rp_t0);
+                    snprintf(status, sizeof status, "%s", T("Este VOD no tiene chat guardado."));
+                    connected = 0;
+                    break;
+                }
+            } else if (++fails >= 3) { snprintf(status, sizeof status, "%s", T("No se pudo cargar el chat del VOD.")); connected = 0; break; }
+            else { rp_sleep(1500); continue; }
+        }
+        if (last < 0 || T < last - 1 || T > last + 8) {   /* primera vez o seek: contexto de los ultimos 20 s */
+            LWP_MutexLock(mtx); head = count = 0; gen++; LWP_MutexUnlock(mtx);
+            rp_n = 0; fetched_hi = T - 20;
+            if (!rp_window(T - 20, T + 1)) { if (++fails >= 3) { snprintf(status, sizeof status, "%s", T("No se pudo cargar el chat del VOD.")); connected = 0; break; } rp_sleep(1500); last = -1; continue; }
+            fetched_hi = T + 1; fails = 0;
+            dlog("chat VOD: contexto en %llds, %d mensajes", T - rp_t0, rp_n);
+        }
+        last = T;
+        if (fetched_hi < T + RP_AHEAD && rp_n < RP_MAX - 40) {
+            if (rp_window(fetched_hi, fetched_hi + RP_WIN)) { fetched_hi += RP_WIN; fails = 0; }
+            else if (++fails >= 6) { snprintf(status, sizeof status, "%s", T("No se pudo cargar el chat del VOD.")); connected = 0; break; }
+            else rp_sleep(1500);
+        }
+        {   /* mostrar lo que ya paso (hasta 30 de golpe: el anillo guarda 24) */
+            int k = 0; while (k < rp_n && rp_buf[k].t <= T) k++;
+            int from = k > 30 ? k - 30 : 0;
+            for (int i = from; i < k; i++) push_full(rp_buf[i].name, rp_buf[i].text, rp_buf[i].color, rp_buf[i].id, rp_buf[i].uid, rp_buf[i].badge, 0, 0);
+            if (k) { memmove(rp_buf, rp_buf + k, (rp_n - k) * sizeof(rpmsg_t)); rp_n -= k; }
+        }
+        rp_sleep(fetched_hi < T + RP_AHEAD ? 100 : 300);
+    }
+    return NULL;
+}
+static void *rp_thread(void *a) { rp_body(a); rp_net_close(); rp_done = 1; return NULL; }
+static void rp_halt(void) { rp_cancel = 1; stop_bounded(&rp_th, &rp_run, &rp_done, &rp_zom, "chat_stop/repeticion"); }
+/* main.c: antes de chat_start() de un VOD, "armar" la repeticion (canal, inicio de la emision UTC, duracion); chat_arm_replay(0, ...) la apaga */
+void chat_arm_replay(unsigned long channel_id, const char *start_time, int duration) {
+    rp_mode = channel_id != 0; rp_cid = channel_id; rp_dur = duration; rp_t0 = start_time ? rp_epoch(start_time) : 0;
+}
+static void rp_launch(void) {
+    if (!reap(&rp_zom, &rp_done)) return;
+    if (!mtx_ok) { LWP_MutexInit(&mtx, false); mtx_ok = 1; }
+    clear_messages(); poll_clear(); LWP_MutexLock(mtx); emo_n = 0; LWP_MutexUnlock(mtx);
+    rp_n = 0; rp_cancel = 0; status[0] = 0; connected = 1;
+    if (!rp_cid || !rp_t0) { dlog("chat VOD: sin canal u hora de inicio"); snprintf(status, sizeof status, "%s", T("Este VOD no tiene chat guardado.")); connected = 0; return; }
+    rp_run = 1; rp_done = 0;
+    if (LWP_CreateThread(&rp_th, rp_thread, NULL, NULL, 128 * 1024, 48) < 0) { rp_run = 0; rp_done = 1; rp_th = LWP_THREAD_NULL; }
+}
 int chat_gen(void){return gen;}
 const char *chat_status(void){return status;}
 int chat_connected(void){return connected;}

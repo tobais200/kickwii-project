@@ -1168,18 +1168,20 @@ const tv_pic_t *tp_picture(void) {
 }
 
 /* espera los hilos ya terminados y deja colas/decodificadores limpios (no toca la URL ni los limites) */
+static volatile int tp_exiting = 0, tp_left = 0;   /* v1.6: salida de la app: nada de esperas sin limite */
 static void pipeline_reset(void) {
     int i;
     {   /* no unirse a ciegas: esperar (acotado) a que los hilos terminen, cortando sus sockets */
         u64 t0 = gettime(), lastk = 0;
         guard_where("tp_stop: esperando hilos de video");
-        while (!(net_done && dmx_done && vid_done) && ticks_to_millisecs(gettime() - t0) < 8000) {
+        while (!(net_done && dmx_done && vid_done) && ticks_to_millisecs(gettime() - t0) < (tp_exiting ? 3000u : 8000u)) {
             u64 now = gettime();
             if (ticks_to_millisecs(now - t0) > 1000 && (!lastk || ticks_to_millisecs(now - lastk) > 2000)) { lastk = now; kill_socks("cerrando el video: hilo trabado"); }
             guard_beat(); usleep(10000);
         }
         if (!(net_done && dmx_done && vid_done)) dlog("player: hilos sin terminar tras 8 s (red %d demux %d video %d)", net_done, dmx_done, vid_done);
     }
+    if (tp_exiting && !(net_done && dmx_done && vid_done)) { tp_left = (!net_done) + (!dmx_done) + (!vid_done); return; }   /* saliendo: no unirse a un hilo trabado */
     if (th_vid != LWP_THREAD_NULL) { LWP_JoinThread(th_vid, NULL); th_vid = LWP_THREAD_NULL; }
     if (th_dmx != LWP_THREAD_NULL) { LWP_JoinThread(th_dmx, NULL); th_dmx = LWP_THREAD_NULL; }
     if (th_net != LWP_THREAD_NULL) { LWP_JoinThread(th_net, NULL); th_net = LWP_THREAD_NULL; }
@@ -1342,6 +1344,17 @@ void tp_stop(void) {
     paused = 0; pause_seen = 0; live_delay = 0; seek_target = seek_disp = -1; seek_base = skip_rel = 0; vod_total = 0;
     nframes = ndropped = nshown = 0; wait_pic = 1; wait_t = gettime();
     net_bytes = 0; variant_info[0] = 0; pstatus[0] = 0;
+}
+
+/* v1.6: salida de la app. tp_stop() espera (acotado) a los hilos de red/demux/video cortando sus sockets; si alguno
+ * sigue trabado no lo une (antes quedaba un LWP_JoinThread sin limite y "Saliendo..." no terminaba). Despues cierra el
+ * audio (ASND_End) para que SYS_ResetSystem/__dsp_shutdown no encuentre el DSP con una voz activa. */
+int tp_shutdown(void) {
+    tp_exiting = 1; tp_left = 0;
+    tp_stop();
+    ASND_StopVoice(0);
+    ASND_End();
+    return tp_left;
 }
 
 void tp_set_limits(int max_h, const char *api) {
