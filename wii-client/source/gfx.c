@@ -1007,6 +1007,22 @@ void gfx_blit_scaled_round(const u32 *p, int pw, int ph, int x, int y, int w, in
     }
 }
 
+/* v1.6: guardar / restaurar un rectangulo del lienzo (lo que hay debajo del puntero del reproductor) */
+static void canvas_rect_clip(int *x, int *y, int *w, int *h) {
+    int x1 = *x + *w, y1 = *y + *h;
+    if (*x < 0) *x = 0; if (*y < 0) *y = 0; if (x1 > SCR_W) x1 = SCR_W; if (y1 > SCR_H) y1 = SCR_H;
+    *w = x1 - *x > 0 ? x1 - *x : 0; *h = y1 - *y > 0 ? y1 - *y : 0;
+}
+void gfx_canvas_save(int x, int y, int w, int h, u32 *buf) {
+    canvas_rect_clip(&x, &y, &w, &h);
+    for (int j = 0; j < h; j++) memcpy(buf + j * w, canvas + (y + j) * SCR_W + x, w * 4);
+}
+void gfx_canvas_restore(int x, int y, int w, int h, const u32 *buf) {
+    int x0 = x, y0 = y, w0 = w; canvas_rect_clip(&x, &y, &w, &h);
+    (void)x0; (void)w0;
+    for (int j = 0; j < h; j++) memcpy(canvas + (y + j) * SCR_W + x, buf + j * w, w * 4);
+}
+
 /* puntero en el reproductor: copia un rectangulo del lienzo (ya convertido a YUYV en uicache) encima del
  * cuadro compuesto, asi el video no lo tapa. Coordenadas del lienzo. */
 void gfx_overlay_canvas_rect(int x, int y, int w, int h) {

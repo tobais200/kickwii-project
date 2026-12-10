@@ -177,7 +177,19 @@ static AVRational vtb;
 static int vq_count(void) { return (vq_w - vq_r + VQ_MAX) % VQ_MAX; }
 
 /* ------------------------------------------------------------------ cuadros de salida */
+#ifndef NPIC
 #define NPIC 4
+#endif
+/* prioridades de los hilos del reproductor (libogc: mayor = mas prioridad; el hilo principal es 64) */
+/* v1.6 (tirones): antes red 72 / demux 70 / video 52, o sea por ENCIMA del hilo principal (64) la descarga TLS de cada
+ * segmento y el demux/audio frenaban la interfaz y el decodificador durante decenas o cientos de ms (tironeo cada
+ * ~2-4 s). Ahora el principal (dibujo + presentar cuadros) manda, despues el decodificador de video, despues demux/audio
+ * y por ultimo la red. En la medicion en Dolphin: cuadros con tiron 61 -> 1 y cuadros tarde 33 -> 0 en 260 s. */
+#ifndef PRIO_NET
+#define PRIO_NET 50
+#define PRIO_DMX 54
+#define PRIO_VID 56
+#endif
 #define PIC_MAXW 640
 #define PIC_MAXH 480
 enum { P_FREE = 0, P_WRITING, P_READY, P_CUR };
@@ -1093,13 +1105,14 @@ static void wd_tick(void);
  *   loop  = el hilo principal tardo mas de 50 ms entre dos pedidos de cuadro
  *   starve= el DSP se quedo sin audio */
 static struct { int shown, skip, gap, gapmax, late, latemax, loop, loopmax, starve0, vqmin, vqmax, tot_shown, tot_gap, tot_late, tot_loop, tot_skip; u64 t0; } st = { .vqmin = 1 << 30 };
-static u64 st_last_call = 0, st_last_new = 0; static double st_last_pts = -1;
+static u64 st_last_call = 0, st_last_new = 0; static double st_last_pts = -1; static volatile int st_ptr = 0, st_ptr0 = 0;
+void tp_note_ptr(void) { st_ptr++; }
 static void st_log(u64 now) {
     st.tot_shown += st.shown; st.tot_gap += st.gap; st.tot_late += st.late; st.tot_loop += st.loop; st.tot_skip += st.skip;
-    dlog("TIRONES: 10s: mostrados %d, saltados %d, gap>1,5x %d (max %d ms), tarde>80ms %d (max %d ms), hilo>50ms %d (max %d ms), audio-sin-datos %d, decod-descartados %d, cola video %d..%d, colas seg %d, dec %u us/cuadro | TOTAL mostrados %d gap %d tarde %d hilo %d saltados %d",
+    dlog("TIRONES: 10s: mostrados %d, saltados %d, gap>1,5x %d (max %d ms), tarde>80ms %d (max %d ms), hilo>50ms %d (max %d ms), audio-sin-datos %d, decod-descartados %d, cola video %d..%d, colas seg %d, dec %u us/cuadro, puntero %d movs | TOTAL mostrados %d gap %d tarde %d hilo %d saltados %d",
          st.shown, st.skip, st.gap, st.gapmax, st.late, st.latemax, st.loop, st.loopmax, st_starve - st.starve0, ndropped, st.vqmin == (1 << 30) ? 0 : st.vqmin, st.vqmax, sq_count,
-         nframes ? (unsigned)(tp_dec_us / nframes) : 0, st.tot_shown, st.tot_gap, st.tot_late, st.tot_loop, st.tot_skip);
-    st.shown = st.skip = st.gap = st.gapmax = st.late = st.latemax = st.loop = st.loopmax = 0; st.starve0 = st_starve; st.vqmin = 1 << 30; st.vqmax = 0; st.t0 = now;
+         nframes ? (unsigned)(tp_dec_us / nframes) : 0, st_ptr - st_ptr0, st.tot_shown, st.tot_gap, st.tot_late, st.tot_loop, st.tot_skip);
+    st.shown = st.skip = st.gap = st.gapmax = st.late = st.latemax = st.loop = st.loopmax = 0; st_ptr0 = st_ptr; st.starve0 = st_starve; st.vqmin = 1 << 30; st.vqmax = 0; st.t0 = now;
 }
 const tv_pic_t *tp_picture(void) {
     int i, valid = 0, best = -1, minp = -1;
@@ -1298,9 +1311,9 @@ void tp_guard(int level) {
         if (th_vid != LWP_THREAD_NULL && !vid_done) LWP_SetThreadPriority(th_vid, 40);
     } else if (level == 0 && low) {
         low = 0;
-        if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, 72);
-        if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, 70);
-        if (th_vid != LWP_THREAD_NULL && !vid_done) LWP_SetThreadPriority(th_vid, 52);
+        if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, PRIO_NET);
+        if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, PRIO_DMX);
+        if (th_vid != LWP_THREAD_NULL && !vid_done) LWP_SetThreadPriority(th_vid, PRIO_VID);
     }
     if (level >= 3) kill_socks("hilo principal trabado");
 }
@@ -1311,11 +1324,11 @@ void tp_guard_info(char *o, int n) {
 
 static int start_threads(void) {
     net_done = dmx_done = vid_done = 0;
-    if (LWP_CreateThread(&th_net, net_thread, NULL, NULL, 128 * 1024, 72) < 0) { th_net = LWP_THREAD_NULL; net_done = dmx_done = vid_done = 1; return 0; }
-    if (LWP_CreateThread(&th_dmx, dmx_thread, NULL, NULL, 256 * 1024, 70) < 0) { th_dmx = LWP_THREAD_NULL; dmx_done = vid_done = 1; abort_req = 1; return 0; }
+    if (LWP_CreateThread(&th_net, net_thread, NULL, NULL, 128 * 1024, PRIO_NET) < 0) { th_net = LWP_THREAD_NULL; net_done = dmx_done = vid_done = 1; return 0; }
+    if (LWP_CreateThread(&th_dmx, dmx_thread, NULL, NULL, 256 * 1024, PRIO_DMX) < 0) { th_dmx = LWP_THREAD_NULL; dmx_done = vid_done = 1; abort_req = 1; return 0; }
     /* 52 (antes 40): por encima del chat (48), los avisos (50) y las miniaturas (30),
        por debajo del hilo principal (64), el demux (70) y la red (72) */
-    if (LWP_CreateThread(&th_vid, vid_thread, NULL, NULL, 256 * 1024, 52) < 0) { th_vid = LWP_THREAD_NULL; vid_done = 1; abort_req = 1; return 0; }
+    if (LWP_CreateThread(&th_vid, vid_thread, NULL, NULL, 256 * 1024, PRIO_VID) < 0) { th_vid = LWP_THREAD_NULL; vid_done = 1; abort_req = 1; return 0; }
     return 1;
 }
 

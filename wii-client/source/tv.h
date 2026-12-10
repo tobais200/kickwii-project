@@ -234,6 +234,7 @@ typedef struct {
     char av2[200], av3[200];   /* v1.5: avatares de otros canales participantes (superpuestos en la tarjeta en vivo) */
 } kevx_t;
 typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
+void tp_note_ptr(void);   /* v1.6: cuenta movimientos del puntero (registro TIRONES) */
 int  kw_events(klist_t *out, char *err, int esz);
 extern kevx_t kw_evx[KEV_OUT];   /* paralelo a la lista que devuelve kw_events */
 /* directos destacados de la portada de Kick (kick.com/stream/featured-livestreams/<idioma>) */

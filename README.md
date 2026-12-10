@@ -1,6 +1,15 @@
 # kickwii-project
 Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
 
+## What's new in v1.6
+
+Live-updating events and smoother playback.
+
+- **"Eventos" strip keeps up with Kick.** Before, the strip only showed the *Special Events* category (usually the same two events) and was loaded once per session. Now it shows every Kick event that is live right now and has a limited run (an end date up to 45 days away: tours, tournaments, marathons; game-server roleplay events without an end do not count), biggest audience first, plus the next upcoming events (next 30 days). Each live card is one stream: the organiser's, or the clear leader when the organiser is not live. Events that already ended are skipped, huge events (100K+ viewers) show in any language. If there are no live events, or Kick does not answer, the strip shows Kick's featured live streams instead, so it is never stale. It refreshes every 5 minutes on Home, when you come back to Home (after a minute), and 30 s after a failure; a failed refresh keeps the previous cards.
+- **Less stutter while watching.** The network, demux/audio and video threads used to run at a higher priority than the main thread, so each segment download (TLS) and demux froze the picture for tens or hundreds of milliseconds. They now run below it (main, then video decoding, then demux/audio, then network). In a 4-minute Dolphin test of a live 360p stream: frames shown with a visible hitch 61 -> 1, late frames 33 -> 0, main-loop stalls over 50 ms 55 -> 0.
+- **Moving the pointer over the video no longer drops the FPS.** The player used to repaint the whole interface (info card, chat, control band, full canvas conversion) on every pointer move. The pointer is now a separate layer: only the small rectangles under the old and new arrow are updated.
+- Version 1.6 in `meta.xml` and on screen.
+
 ## What's new in v1.5
 
 Home-screen events, a visible pointer in the player, favorites on SD/USB/NAND and a WAD that saves to the Wii's internal memory. The Homebrew Channel app lives in `apps/KickWii/`; the WAD (Title ID `KCKW`) replaces the v1.4 channel.
