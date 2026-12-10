@@ -23,7 +23,7 @@ static char dlog_dir[40] = "sd:/apps/KickWii/";
 static char buf[DLOG_BUF];
 static int blen = 0, on = 0, mtx_ok = 0, dropped = 0;
 static long written = 0;
-static mutex_t m;
+static mutex_t m, fm;   /* m: buffer; fm: una sola escritura a la SD a la vez (hilo principal y hilo del log) */
 static u64 t0 = 0, last_flush = 0;
 
 int dlog_enabled(void) { return on; }
@@ -38,7 +38,7 @@ void dlog_host(const char *url, char *out, int sz) {
 
 void dlog_init(int sd_ok) {
     struct stat st;
-    if (!mtx_ok) { LWP_MutexInit(&m, false); mtx_ok = 1; }
+    if (!mtx_ok) { LWP_MutexInit(&m, false); LWP_MutexInit(&fm, false); mtx_ok = 1; }
     t0 = gettime();
     on = 0;
     char p[80], p2[80];
@@ -99,23 +99,27 @@ void dlog(const char *fmt, ...) {
 void dlog_flush(int force) {
     static char out[DLOG_BUF];
     int n, dr;
-    if (!on) return;
-    u64 now = gettime();
-    if (!force && ticks_to_millisecs(now - last_flush) < 2000) return;
-    last_flush = now;
+    if (!on || !mtx_ok) return;
+    if (!force && ticks_to_millisecs(gettime() - last_flush) < 2000) return;
+    /* v1.6 (ronda 5): la puede llamar el hilo principal y el hilo del log (guard.c) a la vez; fm serializa
+     * el bufer de salida y la escritura (antes las dos podian pisarse en 'out' y en el archivo) */
+    LWP_MutexLock(fm);
+    last_flush = gettime();
     LWP_MutexLock(m);
     n = blen; dr = dropped;
     if (n) memcpy(out, buf, n);
     blen = 0; dropped = 0;
     LWP_MutexUnlock(m);
-    if (!n && !dr) return;
-    if (written > DLOG_MAX) return;
-    char lp[80]; snprintf(lp, sizeof(lp), "%slog.txt", dlog_dir);
-    FILE *f = fopen(lp, "a");
-    if (!f) return;
-    if (n) fwrite(out, 1, n, f);
-    if (dr) fprintf(f, "(%d lineas perdidas: buffer lleno)\n", dr);
-    written += n;
-    if (written > DLOG_MAX) fputs("(log.txt llego a 1 MB: no se escribe mas en esta sesion)\n", f);
-    fclose(f);
+    if ((n || dr) && written <= DLOG_MAX) {
+        char lp[80]; snprintf(lp, sizeof(lp), "%slog.txt", dlog_dir);
+        FILE *f = fopen(lp, "a");
+        if (f) {
+            if (n) fwrite(out, 1, n, f);
+            if (dr) fprintf(f, "(%d lineas perdidas: buffer lleno)\n", dr);
+            written += n;
+            if (written > DLOG_MAX) fputs("(log.txt llego a 1 MB: no se escribe mas en esta sesion)\n", f);
+            fclose(f);
+        }
+    }
+    LWP_MutexUnlock(fm);
 }

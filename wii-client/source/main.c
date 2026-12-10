@@ -3572,6 +3572,10 @@ int main(int argc, char **argv) {
     wordmark(SCR_W / 2 - 50, 200);
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
+    /* v1.6 (ronda 5): lo anotado hasta aca (p.ej. la linea de cierre del selector de emotes al salir con HOME) se escribe YA,
+     * con "Saliendo..." en pantalla y antes de cerrar hilos, red y tarjetas; antes dependia solo de la escritura final de abajo,
+     * que en Dolphin se pierde. Es un append chico (unos cientos de bytes): no alarga la salida de forma medible. */
+    dlog_flush(1);
     guard_kill_socks(LWP_THREAD_NULL);
     tp_shutdown_begin();
     int left = thumbs_shutdown();            EXSTEP("imagenes");
@@ -3579,6 +3583,7 @@ int main(int argc, char **argv) {
     chat_stop();                             EXSTEP("chat");
     left += tp_shutdown();                   EXSTEP("reproductor y audio");
     left += events_refresh_stop();           EXSTEP("eventos");
+    dlog_flush(1);   /* v1.6 (ronda 5): los tiempos de cada paso quedan en log.txt aunque falle la escritura final */
     guard_kill_socks(LWP_THREAD_NULL);
     if (!left) { sh_net_shutdown();          EXSTEP("red"); }
     else dlog("salida: %d hilo(s) sin terminar; la red de IOS no se cierra", left);
