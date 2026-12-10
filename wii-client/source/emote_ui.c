@@ -212,12 +212,27 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     /* v1.6: medicion del tiempo hasta llenar una pagina (se anota en el registro: "EMOTES: ..."). */
     u64 pg_t0 = gettime(); int pg_key = -1, pg_done = 0, pg_next = 0;
     thumbs_boost(1);
+    /* v1.6 (ronda 2): cada cuadro de esta pantalla redibuja TODO (el Inicio de fondo, el panel y 50 celdas) y eso ocupa al
+     * hilo principal (prioridad 64) casi todo el tiempo cuando la maquina anda justa (otro Dolphin en paralelo, Wii con el
+     * video...): los hilos de descarga/decodificacion (58) solo corren mientras el principal espera el VSync, y las imagenes
+     * llegaban a cuentas gotas. Ahora, si nada cambio (ni el mando, ni el puntero, ni llego una imagen), el cuadro no se
+     * redibuja: se espera el VSync y los hilos de imagenes tienen todo el CPU. */
+    unsigned sig_last = 0; int sig_have = 0; unsigned fr_draw = 0, fr_skip = 0; u64 fr_t0 = gettime();
     while (SYS_MainLoop() && !done && !ui_quit) {
         u32 d = in_poll();
-        int key, m = 0, hov_any = 0;
+        int key, m = 0, hov_any = 0, keyseen = 0;
         ui_begin(d);
+        while ((key = in_key()) != 0) { keyseen = 1; if (key == 27) done = 1; else if (key == 13) d |= WPAD_BUTTON_A; }
+        {
+            unsigned sg = 2166136261u, v[8];
+            v[0] = (unsigned)grp; v[1] = (unsigned)top; v[2] = (unsigned)sel; v[3] = thumbs_ready_gen();
+            v[4] = in_ptr.valid ? (unsigned)(in_ptr.x / 3) : 0xFFFFu; v[5] = in_ptr.valid ? (unsigned)(in_ptr.y / 3) : 0xFFFFu;
+            v[6] = (unsigned)(in_ptr.held & WPAD_BUTTON_A); v[7] = (unsigned)(ticks_to_millisecs(gettime()) / 400);   /* y un redibujado cada 0,4 s (reintentos de imagenes) */
+            for (int q = 0; q < 8; q++) sg = (sg ^ v[q]) * 16777619u;
+            if (sig_have && sg == sig_last && !d && !keyseen && !done) { fr_skip++; VIDEO_WaitVSync(); continue; }
+            sig_have = 1; sig_last = sg; fr_draw++;
+        }
         thumbs_frame();
-        while ((key = in_key()) != 0) { if (key == 27) done = 1; else if (key == 13) d |= WPAD_BUTTON_A; }
         for (i = 0; i < n && m < 400; i++) if (it[i].group == grp) idx[m++] = i;
         if (sel >= m) sel = m - 1;
         if (sel < 0) sel = 0;
@@ -300,6 +315,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
         if (ng2 != grp) { grp = ng2; sel = 0; top = 0; }
     }
     thumbs_boost(0);
+    dlog("EMOTES: selector abierto %u ms: %u cuadros dibujados, %u omitidos (sin cambios)", (unsigned)ticks_to_millisecs(gettime() - fr_t0), fr_draw, fr_skip);
     if (sel_io) *sel_io = sel;
     { int k; for (k = 0; k < 2; k++) { if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1; VIDEO_WaitVSync(); } }
     return res;

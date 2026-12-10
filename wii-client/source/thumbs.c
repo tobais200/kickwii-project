@@ -72,7 +72,7 @@ typedef struct { CURL *c; unsigned char *buf; int cap, n, lim; volatile int acti
 static slot_t slots[NSLOT];
 static worker_t workers[NWORK];
 static mutex_t mtx;
-static volatile int paused = 0, gen = 0, w_quit = 0;   /* w_quit: la app esta saliendo, los hilos terminan */
+static volatile int paused = 0, gen = 0, w_quit = 0, boosted = 0;   /* w_quit: la app esta saliendo, los hilos terminan */
 static u32 tick = 0, seqn = 0;
 static char cache_dir[112];
 static int cache_state = 0;   /* 0 sin probar, 1 ok, -1 sin dispositivo */
@@ -351,7 +351,7 @@ static int net_get_r(worker_t *w, const char *url, int epoch, int emote, long *c
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 6L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_MAXCONNECTS, 4L);
-    w->lim = emote ? EMOTE_MAX : MAXIMG;
+    w->lim = emote == 3 ? 1024 * 1024 : emote ? EMOTE_MAX : MAXIMG;   /* 3: emote enorme que no es GIF (se baja entero, hasta 1 MB) */
     curl_easy_setopt(c, CURLOPT_MAXFILESIZE, (long)w->lim);
     if (range_end > 0) { char rg[32]; snprintf(rg, sizeof rg, "0-%d", range_end - 1); curl_easy_setopt(c, CURLOPT_RANGE, rg); }
     else curl_easy_setopt(c, CURLOPT_RANGE, NULL);   /* el handle es persistente: no heredar el Range del pedido anterior */
@@ -427,23 +427,50 @@ static int fetch_anim(worker_t *w, const char *url, kimg_t *out, kanim_t **anim,
     *anim = a;
     return out->px != NULL;
 }
+/* v1.6 (ronda 2): primer cuadro de un emote grande (/fullsize de mas de 384 KB, o animado). 1) Range de 64 KB: un GIF cuyo primer
+ * cuadro ya esta completo se decodifica solo con eso; 2) si no esta completo, Range de 256 KB; 3) si no es un GIF (PNG/WebP
+ * mas grandes que 64 KB no se pueden decodificar a medias) se baja entero, hasta 1 MB. Devuelve 1 con w->buf listo para decodificar. */
+#define PICKER_RANGE 65536
+#define PICKER_RANGE2 262144
+static int get_first_frame(worker_t *w, const char *full, int epoch, long *code) {
+    int got = net_get_r(w, full, epoch, 2, code, PICKER_RANGE);
+    if (!got || w->n < PICKER_RANGE) return got;                  /* el archivo entero entra en 64 KB (o fallo) */
+    if (!memcmp(w->buf, "GIF8", 4)) {
+        if (image_gif_first_complete(w->buf, w->n)) return 1;
+        got = net_get_r(w, full, epoch, 2, code, PICKER_RANGE2);
+        return got && (w->n < PICKER_RANGE2 || image_gif_first_complete(w->buf, w->n));
+    }
+    return net_get_r(w, full, epoch, 3, code, 0);                  /* PNG/WebP grande: entero */
+}
+/* v1.6 (ronda 2): los emotes de Kick con id >= NOSTATIC_MIN_ID NO tienen /static (responde 403): era un pedido tirado a la
+ * basura por cada emote (el doble de pedidos y de conexiones ocupadas). Se va a /fullsize directo. Si un emote con un id
+ * menor tampoco lo tiene, el umbral baja a ese id (aprende en la sesion). */
+#define NOSTATIC_MIN_ID 1000000UL
+static volatile unsigned long nostatic_min = NOSTATIC_MIN_ID;
+static unsigned long kick_emote_id(const char *url) {
+    const char *p = url + strlen("https://files.kick.com/emotes/"); unsigned long id = 0; int n = 0;
+    if (!starts(url, "https://files.kick.com/emotes/")) return 0;
+    while (*p >= '0' && *p <= '9' && n < 12) { id = id * 10 + (*p - '0'); p++; n++; }
+    return *p == '/' ? id : 0;
+}
+static int kick_nostatic(const char *url) { unsigned long id = kick_emote_id(url); return id && id >= nostatic_min; }
 /* v1.6: emote del SELECTOR (grilla del teclado), 32 px de alto. Antes se bajaba el /fullsize (112 px; GIF/PNG de 30 a 500 KB
  * en los globales) de cada celda: una pagina de 50 podia ser de 5 a 10 MB. Ahora: 1) /static (WebP de 56 px, ~1,5 KB;
  * existe en los emotes de canal), 2) si no existe (403: globales y emojis) el /fullsize pero solo los primeros 64 KB (Range):
  * alcanza para el primer cuadro de un GIF; si el archivo no es un GIF o el cuadro queda cortado, se baja entero. */
-#define PICKER_RANGE 65536
 static int fetch_picker(worker_t *w, const char *url, kimg_t *out, int epoch, int dok) {
     char full[900]; long code = 0; const char *p = strstr(url, "/static");
     snprintf(full, sizeof full, "%.*s/fullsize", (int)(p - url), url);
-    int got = net_get(w, url, epoch, 2, &code), via = 0;
+    int got = 0, via = 0;
+    if (!kick_nostatic(url)) {
+        got = net_get(w, url, epoch, 2, &code);
+        if (!got && (code == 403 || code == 404)) { unsigned long id = kick_emote_id(url); if (id && id < nostatic_min) { nostatic_min = id; TLOG("w%d sin /static desde el id %lu", w->id, id); } }
+    }
     if (got && decode_buf(w->buf, w->n, out)) via = 1;
     else {
         if (got) { free(out->px); out->px = NULL; }
         if (epoch != gen) return 0;
-        got = net_get_r(w, full, epoch, 2, &code, PICKER_RANGE);
-        if (got && w->n >= PICKER_RANGE) {   /* cortado: solo sirve un GIF con el primer cuadro completo */
-            if (memcmp(w->buf, "GIF8", 4) || !image_gif_first_complete(w->buf, w->n)) got = net_get(w, full, epoch, 2, &code);
-        }
+        got = get_first_frame(w, full, epoch, &code);
         if (got && decode_buf(w->buf, w->n, out)) via = 2;
         else if (got && out->px) { free(out->px); out->px = NULL; }
     }
@@ -469,11 +496,10 @@ static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int 
     rewrite(url, u1, sizeof(u1), u2, sizeof(u2));
     if (skip_primary && !u2[0]) return 0;
     int got = skip_primary ? 0 : net_get(w, u1, epoch, emote, &code);
-    if (!got && u2[0] && epoch == gen && (!paused || emote)) got = net_get(w, u2, epoch, emote, &code);
+    if (!got && u2[0] && epoch == gen && (!paused || emote) && !kick_nostatic(u2)) got = net_get(w, u2, epoch, emote, &code);
     if (!got && emote == 1 && epoch == gen && starts(u1, "https://files.kick.com/emotes/") && strstr(u1, "/fullsize")) {
         /* v1.6: emote animado demasiado grande (>384 KB, se cortaba y quedaba como :texto:): primer cuadro con un Range de 64 KB */
-        got = net_get_r(w, u1, epoch, 2, &code, PICKER_RANGE);
-        if (got && w->n >= PICKER_RANGE && (memcmp(w->buf, "GIF8", 4) || !image_gif_first_complete(w->buf, w->n))) got = 0;
+        got = get_first_frame(w, u1, epoch, &code);
         TLOG("w%d chat emote grande: primer cuadro %s (%d bytes) %s", w->id, got ? "ok" : "no", w->n, u1);
     }
     if (!got) return 0;
@@ -526,7 +552,7 @@ static void *thread(void *a) {
             if (!idle_logged && !pend && w->id == 0) { TLOG("IDLE: nada pendiente"); idle_logged = 1; }
 #endif
             if (w->id == 0 && !paused) disk_sweep();
-            usleep(30000); continue;
+            usleep(boosted ? 4000 : 30000); continue;   /* selector de emotes abierto: tomar el proximo pedido enseguida */
         }
         idle_logged = 0;
         kimg_t im = { 0, 0, NULL };
@@ -562,7 +588,7 @@ static void *thread(void *a) {
         else { free(im.px); slots[pick].state = S_FAIL; slots[pick].failures++; slots[pick].retry = gettime() + millisecs_to_ticks(emote ? (slots[pick].failures < 3 ? 4000 : 600000) : slots[pick].failures < 3 ? 5000 : 60000); }
         w->active = 0;
         LWP_MutexUnlock(mtx);
-        usleep(emote ? 20000 : 2000);   /* emotes: dejar respirar al video/chat */
+        usleep(emote ? (boosted ? 1000 : 20000) : 2000);   /* emotes: dejar respirar al video/chat (salvo con el selector abierto) */
     }
     if (w->c) { curl_easy_cleanup(w->c); w->c = NULL; }   /* cierra la conexion keep-alive (el socket) antes de salir */
     w->active = 0; w->exited = 1;
@@ -610,6 +636,7 @@ void emote_prewarm(void) {
     for (int i = 0; i < NWORK; i++) (void)get_impl(u[i], 2);
 }
 void thumbs_boost(int on) {
+    boosted = on ? 1 : 0;
     for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 58 : 30);
 }
 int thumbs_shutdown(void) {
