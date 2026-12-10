@@ -48,7 +48,8 @@ static int chat_write_pressed,watch_social_pressed;
 
 enum { SCR_HOME = 0, SCR_SEARCH, SCR_CHAN, SCR_WATCH, SCR_BROWSE, SCR_CLIPS, SCR_VODS, SCR_LIVE, SCR_FOLLOW };
 static int screen = SCR_HOME, prev_screen = SCR_HOME;
-static int fat_ok = 0, nand_ok = 0, quit = 0;
+static int fat_ok = 0, nand_ok = 0;
+#define quit ui_quit   /* v1.6: una sola bandera de salida para main y para todas las capas (HOME en cualquier capa = salir) */
 
 static klist_t live;                 /* feed en vivo */
 static char live_after[160] = "";
@@ -3027,7 +3028,8 @@ int main(int argc, char **argv) {
 #ifdef KBD_BENCH
     { char kbq[40] = ""; ui_set_backdrop(draw_home); sui_text_input(T("Buscar"), T("Escrib\xc3\xad el nombre de un canal"), kbq, sizeof(kbq) - 1); quit = 1; }
 #endif
-    if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
+    if (quit) { dlog("HOME durante la intro: salgo sin cargar"); }
+    else if (!net) {   /* r5: aviso fijo (antes un toast de 4.3 s) hasta que la red aparezca o se reintente.
                    * r7: se arma ANTES de cargar la lista, asi aparece apenas se rinde la intro (20 s) y sin el toast de error */
         net_notice = hw_console() == HW_MINI ? T("Sin conexi\xc3\xb3n de red. La Wii mini necesita un adaptador LAN USB (activalo una vez con Ethernet Enabler).")
                                              : T("Sin conexi\xc3\xb3n de red; toc\xc3\xa1 Actualizar para reintentar.");
@@ -3507,6 +3509,7 @@ int main(int argc, char **argv) {
     gfx_text_c(&font_bold, SCR_W / 2, 250, T("Saliendo..."), C_DIM);
     gfx_present();
     guard_kill_socks(LWP_THREAD_NULL);
+    tp_shutdown_begin();
     int left = thumbs_shutdown();            EXSTEP("imagenes");
     kc_stop();                               EXSTEP("catalogo");
     chat_stop();                             EXSTEP("chat");

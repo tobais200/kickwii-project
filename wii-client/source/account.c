@@ -53,7 +53,7 @@ void account_screen(void) {
     int foc = 0;
     static const char *labels[4] = { N_("Mi canal"), N_("Renovar"), N_("Cerrar sesión"), N_("Volver") };
     static const int icons[4] = { IC_USER, IC_NEXT, IC_STOP, IC_BACK };
-    while (SYS_MainLoop()) {
+    while (SYS_MainLoop() && !ui_quit) {
         u32 d = in_poll();
         ui_begin(d);
         if (d & (WPAD_BUTTON_B | WPAD_BUTTON_HOME)) break;

@@ -208,11 +208,11 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     for (i = 0; i < n; i++) if (it[i].group < 8) cnt[it[i].group]++;
     if (grp >= ng || !cnt[grp]) for (grp = 0; grp < ng && !cnt[grp]; grp++) ;
     if (grp >= ng) return -1;
-    { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
+    { int k; for (k = 0; k < 2; k++) { if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1; VIDEO_WaitVSync(); } }
     /* v1.6: medicion del tiempo hasta llenar una pagina (se anota en el registro: "EMOTES: ..."). */
     u64 pg_t0 = gettime(); int pg_key = -1, pg_done = 0, pg_next = 0;
     thumbs_boost(1);
-    while (SYS_MainLoop() && !done) {
+    while (SYS_MainLoop() && !done && !ui_quit) {
         u32 d = in_poll();
         int key, m = 0, hov_any = 0;
         ui_begin(d);
@@ -301,6 +301,6 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     }
     thumbs_boost(0);
     if (sel_io) *sel_io = sel;
-    { int k; for (k = 0; k < 2; k++) { in_poll(); VIDEO_WaitVSync(); } }
+    { int k; for (k = 0; k < 2; k++) { if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1; VIDEO_WaitVSync(); } }
     return res;
 }

@@ -236,6 +236,7 @@ typedef struct {
 typedef struct { kevent_t v[KEV_MAX]; int n; } kevlist_t;
 void tp_note_ptr(void);
 int  tp_shutdown(void);                   /* v1.6: salida: frena el reproductor sin esperas ciegas; devuelve hilos sin terminar */
+void tp_shutdown_begin(void);            /* v1.6: primer paso de la salida: corta los sockets del video para que los hilos cierren en paralelo */
 void sh_net_shutdown(void);               /* v1.6: salida: cierra la red (wiisocket) si ningun hilo la esta usando */   /* v1.6: cuenta movimientos del puntero (registro TIRONES) */
 int  kw_events(klist_t *out, char *err, int esz);
 extern kevx_t kw_evx[KEV_OUT];   /* paralelo a la lista que devuelve kw_events */

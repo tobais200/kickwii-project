@@ -183,6 +183,7 @@ int intro_run(void) {
         int ms = (int)ticks_to_millisecs(gettime() - t0);
         u32 d = in_poll();
         while (in_key()) d |= WPAD_BUTTON_A;
+        if (d & WPAD_BUTTON_HOME) { ui_quit = 1; break; }   /* v1.6: HOME en la intro tambien sale (main lo ve y no carga nada) */
         if (!skip && ms > 300 && (d & (WPAD_BUTTON_A | WPAD_BUTTON_B | WPAD_BUTTON_2 | WPAD_BUTTON_PLUS | WPAD_BUTTON_HOME))) {
             skip = 1;
             if (d & WPAD_BUTTON_B) intro_music_stop();

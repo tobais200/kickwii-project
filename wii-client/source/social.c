@@ -97,7 +97,7 @@ void social_screen(const char*slug,int sub){char url[160];if(!social_url(slug,su
 #ifdef SOCIAL_TWITCH
  if(!sub)social_refresh(slug);
 #endif
- while(SYS_MainLoop()){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_HOME|WPAD_BUTTON_B))break;gfx_clear(C_BG);ui_panel(20+OX,20,600,440,sub?T("Suscribirse - teléfono"):T("Seguir / dejar de seguir - teléfono"));
+ while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_HOME|WPAD_BUTTON_B))break;gfx_clear(C_BG);ui_panel(20+OX,20,600,440,sub?T("Suscribirse - teléfono"):T("Seguir / dejar de seguir - teléfono"));
 #ifdef SOCIAL_MOCK
  gfx_text_c(&font_bold,SCR_W/2,72,T("SIMULACIÓN LOCAL - NO SE REALIZA NINGUNA ACCIÓN"),C_WARN);
 #else
@@ -122,7 +122,7 @@ void social_poll_vote(const char*slug,const char*choice){
  if(!social_url(slug,0,url,sizeof(url))){ui_toast(T("Canal inválido: no se abre ninguna URL"));return;}
  thumbs_pause(1);ui_set_backdrop(NULL);in_flush();ui_overlay_enter();
  snprintf(msg,sizeof(msg),T("Escane\xc3\xa1 para votar %s desde el celu"),choice&&choice[0]?choice:"");
- while(SYS_MainLoop()){
+ while(SYS_MainLoop()&&!ui_quit){
   u32 d=in_poll();ui_begin(d);
   if(d&(WPAD_BUTTON_HOME|WPAD_BUTTON_B))break;
   gfx_clear(C_BG);

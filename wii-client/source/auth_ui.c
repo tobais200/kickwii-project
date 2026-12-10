@@ -13,7 +13,7 @@ void qr_draw(const char*url){uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(20)],tm
 void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
  if(auth_due())auth_ensure();
  if(auth_configured()&&!auth_ready()&&!auth_has_session()&&!auth_url()[0]){gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Iniciar sesión"));ui_spinner(120,200,24);gfx_text_c(&font_bold,SCR_W/2,260,T("Preparando QR de autorización..."),C_TEXT);ui_present();auth_begin();}
- while(SYS_MainLoop()){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;auth_poll();
+ while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;auth_poll();
 #ifdef AUTH_PUBLIC_MOCK
  auth_test_stage=auth_ready()?15:14;
 #endif

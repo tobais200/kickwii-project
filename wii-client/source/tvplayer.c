@@ -688,7 +688,7 @@ static void *net_thread_body(void) {
             else if (!endlist && end_t && ticks_to_millisecs(now - end_t) > lim) {
                 free(m.d);
                 dlog("hls: la lista no avanza hace %u ms (seq %lld)", (unsigned)ticks_to_millisecs(now - end_t), last_end);
-                if (!remaster(url, sizeof(url), "lista congelada")) { if (fatal_err || abort_req) goto fail; usleep(1000 * 1000); }
+                if (!remaster(url, sizeof(url), "lista congelada")) { if (fatal_err || abort_req) goto fail; for (int q = 0; q < 20 && !abort_req; q++) usleep(50000); }
                 next_seq = -1; last_end = -1; end_t = gettime();
                 continue;
             }
@@ -794,7 +794,7 @@ static void *net_thread_body(void) {
         if (need_master) {
             dlog("hls: 3 segmentos seguidos fallaron (http %ld)", last_code);
             seg_streak = 0;
-            if (!remaster(url, sizeof(url), "segmentos fallan")) { if (fatal_err || abort_req) goto fail; usleep(1000 * 1000); }
+            if (!remaster(url, sizeof(url), "segmentos fallan")) { if (fatal_err || abort_req) goto fail; for (int q = 0; q < 20 && !abort_req; q++) usleep(50000); }
             next_seq = -1; last_end = -1; end_t = 0;
             continue;
         }
@@ -1176,8 +1176,11 @@ static void pipeline_reset(void) {
         guard_where("tp_stop: esperando hilos de video");
         while (!(net_done && dmx_done && vid_done) && ticks_to_millisecs(gettime() - t0) < (tp_exiting ? 3000u : 8000u)) {
             u64 now = gettime();
-            if (ticks_to_millisecs(now - t0) > 1000 && (!lastk || ticks_to_millisecs(now - lastk) > 2000)) { lastk = now; kill_socks("cerrando el video: hilo trabado"); }
-            guard_beat(); usleep(10000);
+            /* v1.6: saliendo, los sockets ya se cortaron en tp_shutdown(); si algun hilo sigue, se corta de nuevo cada 250 ms
+             * (antes la primera espera era de 1 s: era el paso mas lento de la salida, 1220 ms) */
+            if (tp_exiting ? (!lastk || ticks_to_millisecs(now - lastk) > 250)
+                           : (ticks_to_millisecs(now - t0) > 1000 && (!lastk || ticks_to_millisecs(now - lastk) > 2000))) { lastk = now; kill_socks("cerrando el video: hilo trabado"); }
+            guard_beat(); usleep(2000);
         }
         if (!(net_done && dmx_done && vid_done)) dlog("player: hilos sin terminar tras 8 s (red %d demux %d video %d)", net_done, dmx_done, vid_done);
     }
@@ -1349,8 +1352,15 @@ void tp_stop(void) {
 /* v1.6: salida de la app. tp_stop() espera (acotado) a los hilos de red/demux/video cortando sus sockets; si alguno
  * sigue trabado no lo une (antes quedaba un LWP_JoinThread sin limite y "Saliendo..." no terminaba). Despues cierra el
  * audio (ASND_End) para que SYS_ResetSystem/__dsp_shutdown no encuentre el DSP con una voz activa. */
+/* v1.6: lo primero de la salida: los hilos de video empiezan a cerrarse mientras se detienen imagenes, catalogo y chat
+ * (el hilo de red suele estar dentro de un recv(); antes se lo cortaba recien tras 1 s de espera). */
+void tp_shutdown_begin(void) {
+    tp_exiting = 1; abort_req = 1;
+    kill_socks("salida");
+}
 int tp_shutdown(void) {
-    tp_exiting = 1; tp_left = 0;
+    tp_left = 0;
+    tp_shutdown_begin();
     tp_stop();
     ASND_StopVoice(0);
     ASND_End();

@@ -40,7 +40,10 @@ void ui_set_backdrop(void (*fn)(void)) {
     backdrop_fn = fn;
 }
 
-void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; }
+/* v1.6: HOME en CUALQUIER capa (teclado, listas, QR, selector de emotes, cuenta...) es SALIR: se marca ui_quit (main usa el
+ * mismo indicador como "quit") y todas las capas terminan por el bucle principal -> una sola salida ordenada. in_home_latch
+ * es el HOME que se comio un pedido de red cancelado dentro de la capa. */
+void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; if ((down & WPAD_BUTTON_HOME) || in_home_latch) ui_quit = 1; }
 
 int ui_hover(int x, int y, int w, int h) {
     return in_ptr.valid && in_ptr.x >= x && in_ptr.x < x + w && in_ptr.y >= y && in_ptr.y < y + h;
@@ -242,7 +245,7 @@ void ui_busy_tick(void) {
 
 static void wait_release(void) {
     int i;
-    for (i = 0; i < 2; i++) { in_poll(); VIDEO_WaitVSync(); }
+    for (i = 0; i < 2; i++) { if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1; VIDEO_WaitVSync(); }
 }
 
 /* ---------------- teclado en pantalla ---------------- */
@@ -519,8 +522,8 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
     kbl("keyboard open (canvas %d)", SCR_W);
 #endif
     if (!kb_snap) kb_snap = KB_MEM2_ALLOC((u32)(SCR_MAX_W * SCR_H * sizeof(u32)), 32);
-    in_poll();   /* descarta el flanco del boton que abrio el teclado (antes: 2 cuadros de espera = ~33 ms) */
-    while (SYS_MainLoop() && done < 0) {
+    if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1;   /* descarta el flanco del boton que abrio el teclado (antes: 2 cuadros de espera = ~33 ms) */
+    while (SYS_MainLoop() && done < 0 && !ui_quit) {
         u32 d = in_poll();
         int key;
 #ifdef KBD_BENCH
@@ -544,7 +547,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
                 kb_char(buf, max, &len, kch);
             }
         }
-        if (d & WPAD_BUTTON_HOME) done = 0;
+        if (d & WPAD_BUTTON_HOME) { done = 0; ui_quit = 1; }
         if (side) {   /* las miniaturas/avatares del fondo (Directos destacados) llegan despues: redibujar la capa fija */
             unsigned g = thumbs_ready_gen(); u64 tn = gettime();
             if (g != th_gen && (!th_t || ticks_to_millisecs(tn - th_t) >= 300)) { th_gen = g; th_t = tn; need_full = 1; }
@@ -794,7 +797,7 @@ u32 sui_list(const char *title, const char *help, char **items, int n, int *sel)
     int pw = 520, py = 36, ph = 60 + rows * rh + 34;
     int px = (SCR_W-pw)/2;
     wait_release();
-    while (SYS_MainLoop()) {
+    while (SYS_MainLoop() && !ui_quit) {
         u32 d = in_poll();
         ui_begin(d);
         if (d & WPAD_BUTTON_HOME) { ui_quit = 1; return WPAD_BUTTON_HOME; }
@@ -909,7 +912,7 @@ u32 sui_text_view(const char *title, const char *help, const char *text) {
     int n = ui_wrap(&font_body, text ? text : "", pw - 56, &lines), scroll = 0, i;
     u32 ret = WPAD_BUTTON_B;
     wait_release();
-    while (SYS_MainLoop()) {
+    while (SYS_MainLoop() && !ui_quit) {
         int maxs = n > vis ? n - vis : 0;
         u32 d = in_poll();
         ui_begin(d);
@@ -952,7 +955,7 @@ int sui_confirm(const char *title, const char *text) {
     if (!lines || !n) return 0;
     int foc = 1, res = -1;
     wait_release();
-    while (SYS_MainLoop() && res < 0) {
+    while (SYS_MainLoop() && res < 0 && !ui_quit) {
         u32 d = in_poll();
         ui_begin(d);
         if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) foc ^= 1;
@@ -965,7 +968,7 @@ int sui_confirm(const char *title, const char *text) {
         ui_present();
         if (res >= 0 || UI.consumed) continue;
         if (d & WPAD_BUTTON_A) res = foc == 0;
-        if (d & (WPAD_BUTTON_B | WPAD_BUTTON_HOME)) res = 0;
+        if (d & WPAD_BUTTON_B) res = 0;
     }
     for (i = 0; i < n; i++) free(lines[i]);
     free(lines);
