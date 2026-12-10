@@ -534,5 +534,5 @@ void chat_test_inject(void){if(!mtx_ok)return;
  push_full("PruebaEmotes","hola [emote:39261:emoteA] estatico, [emote:37226:emoteB] y GIF [emote:4148074:emoteGif] con texto largo para ver como se corta la linea","#53FC18","t1",1,0,0,0);
  push_full("Otro","[emote:39261:emoteA][emote:39261:emoteA] [emote:37226:emoteB]","#FF7A00","t2",2,0,0,0);
  /* emotes grandes (GIF con primer cuadro >64 KB, 100-400 KB en total) */
- push_full("Grandes","[emote:5746500:big0] [emote:5746501:big1] [emote:5746502:big2] fin","#00BFFF","t3",3,0,0,0);}
+ push_full("Grandes","[emote:5746500:big0] [emote:5746501:big1] [emote:5746502:big2] [emote:6491735:big3] [emote:5756632:big4] fin","#00BFFF","t3",3,0,0,0);}
 #endif

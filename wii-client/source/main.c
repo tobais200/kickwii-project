@@ -3126,6 +3126,11 @@ int main(int argc, char **argv) {
 #endif
               emote_pick(TEST_EMOGRID, o, sizeof o); dlog("emogrid: cerrado (%s)", o); quit = 1; } }
 #endif
+#ifdef TEST_BIGEMO   /* solo pruebas: viendo un directo, inyecta mensajes de chat con emotes (GIF grandes incluidos) a los 15 s y cada 20 s (necesita -DAUTOTEST_EMOTES) */
+        { static u64 tw = 0, tl = 0; static int cnt = 0;
+          if (!tw && screen == SCR_WATCH) tw = gettime();
+          if (tw && cnt < 6 && ticks_to_millisecs(gettime() - (tl ? tl : tw)) > (tl ? 20000u : 15000u)) { tl = gettime(); cnt++; chat_test_inject(); dlog("bigemo: mensajes inyectados (%d)", cnt); } }
+#endif
 #ifdef TEST_LAYER   /* solo pruebas: a los 25 s en el Inicio abre UNA capa modal (1 teclado de Buscar, 2 QR de votar, 3 texto, 4 confirmar, 5 lista Calidad, 6 selector de emotes) para probar que HOME sale desde ella */
         { static int st = 0; static u64 tb = 0;
           if (!tb) tb = gettime();
@@ -3576,6 +3581,9 @@ int main(int argc, char **argv) {
     else dlog("salida: %d hilo(s) sin terminar; la red de IOS no se cierra", left);
     EXSTEP("fin; escribo el log");
     dlog_flush(1);
+#ifdef TEST_EXIT_HOLD   /* solo pruebas: no sale; deja que Dolphin se pare solo y sincronice el log de la SD */
+    for (;;) usleep(100000);
+#endif
     if (atlog) fclose(atlog);
     if (fat_ok) { fatUnmount("sd:"); fatUnmount("usb:"); }
     gfx_black_now();
