@@ -1,0 +1,5 @@
+Arte del canal WAD de KickWii v1.6 (banner del Menu Wii + icono), generado desde logo.jpg (el logo actual del repo).
+  python3 make_art_v16.py ../../../logo.jpg   -> art/*.png
+  python3 make_banner.py                       -> out/00000000.app (hace falta tools/base/00000000.app de osc-forwarder, MIT, y intro.bns)
+  BANNER_APP=out/00000000.app mkwad.sh kickwii boot.dol kickwii.wad
+dec_check.py decodifica el banner/icono de un 00000000.app a PNG para revisarlos.
