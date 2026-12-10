@@ -313,7 +313,7 @@ u32 in_poll(void) {
     if (!forced && !(wd && wd->ir.valid) && (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN | WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT))) {
         vx = SCR_W / 2; vy = SCR_H / 2; in_ptr.valid = 0; in_ptr.idle = 0;
     }
-#if defined(POLL_DEMO) || defined(NO_IR)
+#if (defined(POLL_DEMO) && !defined(KEEP_IR)) || defined(NO_IR)
     in_ptr.valid = 0;   /* capturas de prueba: solo botones (sin puntero IR) */
 #endif
 #ifdef KTV_DEMO

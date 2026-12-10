@@ -270,7 +270,7 @@ typedef struct {
     char id[40], title[160], created[32], start[32], thumb[768], src[300];
     int  duration, views, mature, playable;
 } kvod_t;
-typedef struct { kvod_t v[KVOD_MAX]; int n, hidden; char slug[48]; } kvodlist_t;
+typedef struct { kvod_t v[KVOD_MAX]; int n, hidden; char slug[48]; unsigned long cid; } kvodlist_t;
 /* llena l con las emisiones pasadas (no el directo actual).  >=0 cantidad, -1 error. */
 int  kw_vods(const char *slug, kvodlist_t *l, char *err, int esz);
 /* elige una variante jugable (360p, si no 160p) y deja su URL absoluta en *url (malloc). */

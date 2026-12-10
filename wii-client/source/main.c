@@ -520,9 +520,9 @@ static void start_vod(int i) {
     tp_play_vod(url, v->duration);
     free(url);
     watching_vod = 1; watching_clip = 0; media_pts0 = -1;
-    chat_arm_replay(pinfo.channel_id, v->start, v->duration);   /* v1.6: chat original del VOD, sincronizado con la posicion */
+    chat_arm_replay(vods.cid ? vods.cid : pinfo.channel_id, v->start, v->duration);   /* v1.6: chat original del VOD, sincronizado con la posicion */
 #ifdef POLL_DEMO
-    { char nc[8]; if (sh_cfg_read("vod-sin-chat.txt", nc, sizeof(nc)) && nc[0]) chat_arm_replay(pinfo.channel_id, "2020-01-01 00:00:00", v->duration); }   /* prueba: VOD sin chat guardado */
+    { char nc[8]; if (sh_cfg_read("vod-sin-chat.txt", nc, sizeof(nc)) && nc[0]) chat_arm_replay(vods.cid ? vods.cid : pinfo.channel_id, "2020-01-01 00:00:00", v->duration); }   /* prueba: VOD sin chat guardado */
 #endif
     watch_details = k_chat_on; watch_chat_started = watch_details;
     if (watch_chat_started) chat_start(&pinfo);
@@ -2368,7 +2368,7 @@ static void draw_chat_panel(void) {
     }
     gfx_video_mask_rect(CHAT_X, 0, CHAT_W, SCR_H);
     text_bold(&font_title, SCR_W - 12 - gfx_text_w(&font_title, "KickWii") - 1, 6, "KickWii", C_ACCENT);
-    int lim = draw_poll_overlay();
+    int lim = watching_vod ? 0 : draw_poll_overlay();   /* v1.6: en un VOD no hay encuesta en vivo (la del directo ya cerrado) */
     if (lim < 40) lim = 40;
     { int real = 0; for (i = 0; i < n; i++) if (!msgs[i].sys) real++;
       if (!real || !chat_connected()) {
@@ -3113,6 +3113,11 @@ int main(int argc, char **argv) {
             int wmoved = in_ptr.valid && (abs(in_ptr.x - wpx) + abs(in_ptr.y - wpy) >= 3 || !wpv);
             wpx = in_ptr.x; wpy = in_ptr.y; wpv = in_ptr.valid;
             if (wmoved) { osd_t = gettime(); tp_note_ptr(); }   /* mover el puntero muestra los controles */
+#ifdef POLL_DEMO
+            { static u64 pl_t = 0; static int pl_n = 0;
+              if (wmoved && pl_n < 12) { pl_n++; dlog("PTR mov x=%d y=%d valid=%d virt=%d", in_ptr.x, in_ptr.y, in_ptr.valid, in_ptr.virt); }
+              if (!pl_t || ticks_to_millisecs(gettime() - pl_t) > 5000) { pl_t = gettime(); dlog("PTR estado x=%d y=%d valid=%d virt=%d", in_ptr.x, in_ptr.y, in_ptr.valid, in_ptr.virt); } }
+#endif
             if (kseek_drag || kvol_drag) osd_t = gettime();   /* arrastrando: que la banda no se oculte */
             if (watching_media()) {
                 if (plus_go && !chat_col_ok()) {

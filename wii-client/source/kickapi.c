@@ -578,7 +578,7 @@ static kclip_t *kcliplist_add(kcliplist_t *l) {
 #define KV_MAX 24
 static struct {
     char slug[48];
-    int n, vn, hidden;
+    int n, vn, hidden; unsigned long cid;
     char id[KV_MAX][24];
     char src[KV_MAX][300];
     kvod_t vod[KV_MAX];
@@ -621,6 +621,8 @@ static int fill_vods_v1(unsigned long chan_id) {
         jcopy(e, "title", o->title, sizeof(o->title));
         jcopy(e, "start_time", o->created, sizeof(o->created));
         if (!o->created[0]) jcopy(e, "end_time", o->created, sizeof(o->created));
+        jcopy(e, "start_time", o->start, sizeof(o->start));   /* v1.6: origen del chat del VOD */
+        if (!o->start[0]) snprintf(o->start, sizeof(o->start), "%s", o->created);
         jcopy(jget(e, "thumbnail"), "src", o->thumb, sizeof(o->thumb));
         if (o->thumb[0] && strncmp(o->thumb, "https://", 8)) o->thumb[0] = 0;
         { long long dur = jnum(jget(e, "duration")); if (dur > 100000) dur /= 1000; if (dur < 0) dur = 0; o->duration = (int)dur; }
@@ -704,6 +706,7 @@ static int load_vods(const char *slug, char *err, int esz) {
           cid = (unsigned long)jnum(jget(e2, "channel_id"));
       sh_resp_free(&r);
       if (!cid) cid = vod_channel_id(slug);
+      kvods.cid = cid;
       if (cid && fill_vods_v1(cid))
           dlog("vods %s: lista v1 (%d, id %lu)", slug, kvods.vn, cid);
       else
@@ -724,7 +727,7 @@ int kw_vods(const char *slug, kvodlist_t *l, char *err, int esz) {
         if (!load_vods(slug, err, esz)) return -1;
     }
     memcpy(l->v, kvods.vod, sizeof(kvods.vod[0]) * kvods.vn);
-    l->n = kvods.vn; l->hidden = kvods.hidden;
+    l->n = kvods.vn; l->hidden = kvods.hidden; l->cid = kvods.cid;
     snprintf(l->slug, sizeof(l->slug), "%s", slug);
     return l->n;
 }
