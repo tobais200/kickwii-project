@@ -322,7 +322,9 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     }
     thumbs_boost(0);
     dlog("EMOTES: selector abierto %u ms: %u cuadros dibujados, %u omitidos (sin cambios)", (unsigned)ticks_to_millisecs(gettime() - fr_t0), fr_draw, fr_skip);
-    dlog_flush(1);   /* v1.6 (ronda 3): al cerrar el selector, las mediciones van ya a log.txt */
+    /* v1.6 (ronda 4): sin escritura forzada a la SD al cerrar (bloqueaba la salida con HOME hasta ~2 s). La linea de cierre
+     * queda en el buffer: la vuelca el bucle principal (cada ~2 s) o la salida de la app (dlog_flush(1)) si se cerro con HOME. */
+    if (!ui_quit) dlog_flush(0);
     if (sel_io) *sel_io = sel;
     { int k; for (k = 0; k < 2; k++) { if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1; VIDEO_WaitVSync(); } }
     return res;

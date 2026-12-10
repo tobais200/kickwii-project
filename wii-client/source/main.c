@@ -3143,6 +3143,9 @@ int main(int argc, char **argv) {
               else if (TEST_LAYER == 5) { char *it[3] = { (char *)"uno", (char *)"dos", (char *)"tres" }; int ch = 0; sui_list(T("Calidad del video"), T("A: aplicar   B: volver"), it, 3, &ch); }
               else if (TEST_LAYER == 6) { char o[64]; emote_pick("xqc", o, sizeof o); }
               dlog("layer: volvio de la capa (quit=%d)", quit);
+#ifdef TEST_LAYER_REPEAT   /* solo pruebas: vuelve a abrir la capa 4 s despues de cerrarla (B), hasta TEST_LAYER_REPEAT veces */
+              { static int nrep = 0; if (!quit && ++nrep < TEST_LAYER_REPEAT) { st = 0; tb = gettime() - millisecs_to_ticks(21000); } }
+#endif
           } }
 #endif
         int k;
