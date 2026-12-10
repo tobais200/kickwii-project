@@ -470,6 +470,12 @@ static int fetch_img2(worker_t *w, const char *url, kimg_t *out, int epoch, int 
     if (skip_primary && !u2[0]) return 0;
     int got = skip_primary ? 0 : net_get(w, u1, epoch, emote, &code);
     if (!got && u2[0] && epoch == gen && (!paused || emote)) got = net_get(w, u2, epoch, emote, &code);
+    if (!got && emote == 1 && epoch == gen && starts(u1, "https://files.kick.com/emotes/") && strstr(u1, "/fullsize")) {
+        /* v1.6: emote animado demasiado grande (>384 KB, se cortaba y quedaba como :texto:): primer cuadro con un Range de 64 KB */
+        got = net_get_r(w, u1, epoch, 2, &code, PICKER_RANGE);
+        if (got && w->n >= PICKER_RANGE && (memcmp(w->buf, "GIF8", 4) || !image_gif_first_complete(w->buf, w->n))) got = 0;
+        TLOG("w%d chat emote grande: primer cuadro %s (%d bytes) %s", w->id, got ? "ok" : "no", w->n, u1);
+    }
     if (!got) return 0;
     u64 d0 = gettime(); (void)d0;
     int ok = decode_buf(w->buf, w->n, out);
