@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <gccore.h>
 #include "tv.h"
+#include "tvlink.h"
 #include "catalog.h"
 #include "dlog.h"
 #include <curl/curl.h>
@@ -634,7 +635,9 @@ static int fill_vods_v1(unsigned long chan_id) {
         { const char *vv = jget(e, "viewer_count"); if (!vv) vv = jget(e, "views"); o->views = vv ? (int)jnum(vv) : 0; }
         o->mature = mature;
         { char st[24] = ""; jcopy(e, "status", st, sizeof(st));
-          o->playable = o->id[0] && !strcmp(st, "public"); }
+          o->subonly = !strcmp(st, "sub_only");
+          /* v1.7: con la cuenta vinculada se intenta; Kick decide si estas suscrito */
+          o->playable = o->id[0] && (!strcmp(st, "public") || (o->subonly && tvlink_ready())); }
         if (!o->id[0] && !o->title[0]) continue;
         n++;
     }
@@ -645,16 +648,29 @@ static int fill_vods_v1(unsigned long chan_id) {
     kvods.hidden = hidden;
     return 1;
 }
-static int vod_playback_master(const char *id, char **out, char *err, int esz) {
-    char url[220], buf[4096] = ""; sh_resp_t r;
+static int vod_playback_master(const char *id, int subonly, char **out, char *err, int esz) {
+    char url[220], buf[4096] = "", ha[700]; sh_resp_t r;
     *out = NULL;
     if (!id || !id[0]) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
     snprintf(url, sizeof(url), "https://web.kick.com/api/v1/stream/%s/playback", id);
-    sh_request("POST", url, k_play_hdr, k_play_body, NULL, &r);
+    /* v1.7: con la cuenta vinculada el pedido va con su token (como la app de TV) */
+    const char *tk = tvlink_token();
+    if (tk) {
+        snprintf(ha, sizeof(ha), "Authorization: Bearer %s", tk);
+        const char *hdr[] = { k_play_hdr[0], k_play_hdr[1], k_play_hdr[2], ha, NULL };
+        sh_request("POST", url, hdr, k_play_body, NULL, &r);
+        memset(ha, 0, sizeof(ha));
+        if (r.code == 401) { sh_resp_free(&r); tvlink_rejected(); sh_request("POST", url, k_play_hdr, k_play_body, NULL, &r); }
+        else if (r.data) { char tier[40] = ""; const char *t = jpath(r.data, "user_session.viewer_tier"); if (t) jstr(t, tier, sizeof(tier)); dlog("vod %s: con cuenta, viewer_tier=%s", id, tier); }
+    } else sh_request("POST", url, k_play_hdr, k_play_body, NULL, &r);
     if (!sh_ok(&r) || !r.data) { sh_resp_free(&r); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
     { const char *v = jpath(r.data, "playback_url.vod"); if (v) jstr(v, buf, sizeof(buf)); }
     sh_resp_free(&r);
-    if (strncmp(buf, "https://", 8)) { snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
+    if (strncmp(buf, "https://", 8)) {
+        if (subonly) snprintf(err, esz, "%s", tk ? T("Este VOD es solo para suscriptores y tu cuenta no está suscrita al canal.") : T("Este VOD es solo para suscriptores. Vinculá tu cuenta de Kick en Cuenta para verlo."));
+        else snprintf(err, esz, "%s", T("Este VOD no se puede reproducir."));
+        return 0;
+    }
     *out = strdup(buf);
     if (!*out) { snprintf(err, esz, T("Sin memoria.")); return 0; }
     return 1;
@@ -861,7 +877,7 @@ int kw_vod_variant(const kvod_t *v, char **url, char *err, int esz) {
         snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0;
     }
     if (v->src[0] && !strncmp(v->src, "https://", 8)) master = (char *)v->src;
-    else if (!vod_playback_master(v->id, &master, err, esz)) return 0;
+    else if (!vod_playback_master(v->id, v->subonly, &master, err, esz)) return 0;
     else own = 1;
     if (!get_text(master, &r, err, esz)) { if (own) free(master); sh_resp_free(&r); snprintf(err, esz, "%s", T("Este VOD no se puede reproducir.")); return 0; }
     p = r.data;

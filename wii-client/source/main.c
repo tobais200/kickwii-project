@@ -26,6 +26,7 @@
 #include "guard.h"
 #include "dlog.h"
 #include "mem2.h"
+#include "tvlink.h"
 #include "social.h"
 static int chat_write_pressed,watch_social_pressed;
 #include "catalog.h"
@@ -504,7 +505,7 @@ static void start_vod(int i) {
     char err[220] = ""; char *url = NULL;
     if (i < 0 || i >= vods.n) return;
     const kvod_t *v = &vods.v[i];
-    if (!v->playable) { ui_toast(T("Este VOD no se puede reproducir.")); return; }
+    if (!v->playable) { ui_toast(v->subonly ? T("Este VOD es solo para suscriptores. Vinculá tu cuenta de Kick en Cuenta para verlo.") : T("Este VOD no se puede reproducir.")); return; }
     intro_music_stop();
     kc_pause(1);
     sui_busy("KickWii", T("Abriendo VOD..."));
@@ -3062,6 +3063,7 @@ int main(int argc, char **argv) {
     LOG("autotest start server=%s", k_server);
 #endif
     auth_init();
+    tvlink_init();
     thumbs_init();
     ui_set_backdrop(draw_home);
     rebuild_filter();

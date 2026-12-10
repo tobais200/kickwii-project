@@ -7,6 +7,8 @@
 #include "tv.h"
 #include "auth.h"
 #include "qrcodegen.h"
+#include "tvlink.h"
+void tvlink_screen(void);
 #define OX ((SCR_W-640)/2)
 static void wrap(int x,int y,const char*s,int w,u32 color){char**lines;int n=ui_wrap(&font_body,s,w,&lines);for(int i=0;i<n;i++){gfx_text(&font_body,x,y+i*20,lines[i],color);free(lines[i]);}free(lines);}
 void qr_draw(const char*url){uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(20)],tmp[sizeof(qr)];if(!url[0]||!qrcodegen_encodeText(url,tmp,qr,qrcodegen_Ecc_LOW,1,20,qrcodegen_Mask_AUTO,true))return;int n=qrcodegen_getSize(qr),scale=220/(n+8),x=42+OX+(220-(n+8)*scale)/2,y=100;gfx_rect(x,y,(n+8)*scale,(n+8)*scale,0xffffff);for(int j=0;j<n;j++)for(int i=0;i<n;i++)if(qrcodegen_getModule(qr,i,j))gfx_rect(x+(i+4)*scale,y+(j+4)*scale,scale,scale,0);}
@@ -45,9 +47,43 @@ void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
  if(auth_configured()&&ui_button(42+OX,382,168,32,T("Nuevo QR"),IC_NEXT,BS_ACCENT,0))auth_begin();
  if(auth_configured()&&ui_button(220+OX,382,190,32,T("Cerrar sesión"),IC_STOP,BS_NORMAL,0))auth_logout();
  if(auth_has_session()&&ui_button(42+OX,420,270,30,T("Renovar sesión"),IC_NEXT,BS_NORMAL,0))auth_refresh_now();
+#ifndef WII_TWITCH_AUTH
+ int tv=ui_button(420+OX,382,178,32,tvlink_ready()?T("Cuenta de video"):T("Vincular cuenta"),IC_USER,BS_NORMAL,0);
+#else
+ int tv=0;
+#endif
  int back=ui_button(436+OX,416,162,30,T("Volver"),IC_BACK,BS_NORMAL,0);ui_present();if(back)break;
+#ifndef WII_TWITCH_AUTH
+ if(tv)tvlink_screen();
+#else
+ (void)tv;
+#endif
  }
 ui_overlay_leave();}
+#ifndef WII_TWITCH_AUTH
+/* v1.7: vincular la cuenta como la app de TV de Kick (QR que se aprueba en la app del telefono).
+ * Esa sesion se usa al pedir los VODs, asi se abren los que son solo para suscriptores. */
+void tvlink_screen(void){
+ if(!tvlink_ready()&&!tvlink_url()[0])tvlink_begin();
+ while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;
+  int r=tvlink_poll();
+  gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Vincular cuenta de Kick"));
+  if(tvlink_ready()){
+   gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta vinculada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,tvlink_name()[0]?tvlink_name():"Kick",C_ACCENT,310);
+   wrap(282+OX,150,T("Los VODs se piden con tu cuenta: si estás suscrito al canal se abren los que son solo para suscriptores."),300,C_TEXT);
+  }else if(tvlink_url()[0]){
+   qr_draw(tvlink_url());gfx_text_fit(&font_title,282+OX,104,tvlink_code(),C_ACCENT,310);
+   wrap(282+OX,150,T("Escaneá el QR con el teléfono: se abre la app de Kick con tu cuenta. Confirmá que el código coincide y aprobalo."),300,C_TEXT);
+   wrap(282+OX,260,T("Es el mismo método que usa la app oficial de Kick para TV. No se escribe ninguna contraseña en la Wii."),300,C_DIM);
+  }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("El código venció. Pulsá Nuevo código para probar otra vez."),300,C_TEXT);}
+  (void)r;
+  gfx_rrect(34+OX,332,572,30,8,C_PANEL2,255);gfx_text_fit(&font_small,44+OX,340,tvlink_status(),C_TEXT,552);
+  if(!tvlink_ready()&&ui_button(42+OX,382,190,32,T("Nuevo código"),IC_NEXT,BS_ACCENT,0))tvlink_begin();
+  if(tvlink_ready()&&ui_button(42+OX,382,190,32,T("Desvincular"),IC_STOP,BS_NORMAL,0))tvlink_logout();
+  int back=ui_button(436+OX,416,162,30,T("Volver"),IC_BACK,BS_NORMAL,0);ui_present();if(back)break;
+ }
+}
+#endif
 /* tecla Emotes del teclado (grilla con imagenes) y vista previa con imagenes */
 static const char *kb_chan;
 static int kb_emote(char*out,int cap){if(!emote_pick(kb_chan,out,cap))return 0;size_t n=strlen(out);while(n&&out[n-1]==' ')out[--n]=0;return n>0;}

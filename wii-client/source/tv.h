@@ -271,7 +271,7 @@ int  kw_clip_playlist(const char *slug, const kclip_t *c, char **pl, char *err, 
 #define KVOD_MAX 24
 typedef struct {
     char id[40], title[160], created[32], start[32], thumb[768], src[300];
-    int  duration, views, mature, playable;
+    int  duration, views, mature, playable, subonly;   /* subonly: v1.7, VOD solo para suscriptores */
 } kvod_t;
 typedef struct { kvod_t v[KVOD_MAX]; int n, hidden; char slug[48]; unsigned long cid; } kvodlist_t;
 /* llena l con las emisiones pasadas (no el directo actual).  >=0 cantidad, -1 error. */
