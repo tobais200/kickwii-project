@@ -64,6 +64,7 @@ ui_overlay_leave();}
 /* v1.7: vincular la cuenta como la app de TV de Kick (QR que se aprueba en la app del telefono).
  * Esa sesion se usa al pedir los VODs, asi se abren los que son solo para suscriptores. */
 void tvlink_screen(void){
+ if(tvlink_ready())tvlink_check();
  if(!tvlink_ready()&&!tvlink_url()[0])tvlink_begin();
  while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;
   int r=tvlink_poll();

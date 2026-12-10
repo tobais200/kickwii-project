@@ -106,6 +106,17 @@ static int whoami(const char *t, char *name, int nsz) {
     return (c == 200 || c == 401 || c == 403) ? 0 : -1;
 }
 
+/* Kick no da 401 al pedir el video con un token vencido (contesta como anonimo), asi que antes de
+ * decir "no estas suscrito" se confirma que la sesion sigue viva. */
+int tvlink_check(void) {
+    if (!tok[0]) return 0;
+    char name[64];
+    int ok = whoami(tok, name, sizeof(name));
+    if (ok == 0) { tvlink_rejected(); return 0; }
+    if (ok > 0 && strcmp(name, who)) { snprintf(who, sizeof(who), "%s", name); save(); }
+    return ok;
+}
+
 int tvlink_poll(void) {
     if (!linking) return 0;
     u64 n = now_ms();

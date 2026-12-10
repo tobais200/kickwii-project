@@ -15,4 +15,5 @@ const char *tvlink_url(void);
 const char *tvlink_code(void);
 void tvlink_logout(void);
 void tvlink_rejected(void);           /* Kick rechazo el token: se borra */
+int  tvlink_check(void);              /* vuelve a preguntar quien es: 1 ok, 0 rechazado (se borra), -1 sin red */
 #endif

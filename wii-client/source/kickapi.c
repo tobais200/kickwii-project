@@ -667,6 +667,7 @@ static int vod_playback_master(const char *id, int subonly, char **out, char *er
     { const char *v = jpath(r.data, "playback_url.vod"); if (v) jstr(v, buf, sizeof(buf)); }
     sh_resp_free(&r);
     if (strncmp(buf, "https://", 8)) {
+        if (subonly && tk && tvlink_check() == 0) tk = NULL;
         if (subonly) snprintf(err, esz, "%s", tk ? T("Este VOD es solo para suscriptores y tu cuenta no está suscrita al canal.") : T("Este VOD es solo para suscriptores. Vinculá tu cuenta de Kick en Cuenta para verlo."));
         else snprintf(err, esz, "%s", T("Este VOD no se puede reproducir."));
         return 0;
