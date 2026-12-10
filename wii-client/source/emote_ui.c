@@ -7,6 +7,9 @@
 #include "tv.h"
 #include "gfx.h"
 #include "dlog.h"
+#ifdef TEST_PICK_ABORT
+#include <unistd.h>
+#endif
 #include <ogc/lwp_watchdog.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
@@ -222,6 +225,9 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
         u32 d = in_poll();
         int key, m = 0, hov_any = 0, keyseen = 0;
         ui_begin(d);
+#ifdef TEST_PICK_ABORT   /* (unistd: _exit) solo pruebas: corte duro (sin volcar el registro) a los 20 s con el selector abierto: lo que llego a log.txt lo volco la capa */
+        if (ticks_to_millisecs(gettime() - fr_t0) > 20000) _exit(0);
+#endif
         while ((key = in_key()) != 0) { keyseen = 1; if (key == 27) done = 1; else if (key == 13) d |= WPAD_BUTTON_A; }
         {
             unsigned sg = 2166136261u, v[8];
@@ -316,6 +322,7 @@ int emote_grid(const char *title, const emo_item_t *it, int n, const char *const
     }
     thumbs_boost(0);
     dlog("EMOTES: selector abierto %u ms: %u cuadros dibujados, %u omitidos (sin cambios)", (unsigned)ticks_to_millisecs(gettime() - fr_t0), fr_draw, fr_skip);
+    dlog_flush(1);   /* v1.6 (ronda 3): al cerrar el selector, las mediciones van ya a log.txt */
     if (sel_io) *sel_io = sel;
     { int k; for (k = 0; k < 2; k++) { if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1; VIDEO_WaitVSync(); } }
     return res;

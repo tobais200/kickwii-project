@@ -16,6 +16,7 @@
 #include "tv.h"
 #include "guard.h"
 #include "mem2.h"
+#include "dlog.h"
 #define KB_MEM2_ALLOC kickwii_mem2_alloc
 
 int ui_quit = 0;
@@ -43,7 +44,10 @@ void ui_set_backdrop(void (*fn)(void)) {
 /* v1.6: HOME en CUALQUIER capa (teclado, listas, QR, selector de emotes, cuenta...) es SALIR: se marca ui_quit (main usa el
  * mismo indicador como "quit") y todas las capas terminan por el bucle principal -> una sola salida ordenada. in_home_latch
  * es el HOME que se comio un pedido de red cancelado dentro de la capa. */
-void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; if ((down & WPAD_BUTTON_HOME) || in_home_latch) ui_quit = 1; }
+/* v1.6 (ronda 3): ui_begin corre en cada cuadro de TODAS las capas (teclados, listas, QR, selector de emotes, cuenta) y del
+ * bucle principal, siempre en el hilo principal: aca tambien se vuelca el registro (dlog_flush(0) solo escribe cada ~2 s, igual
+ * que el bucle principal), asi lo anotado dentro de una capa llega a log.txt aunque la capa quede abierta mucho rato. */
+void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; if ((down & WPAD_BUTTON_HOME) || in_home_latch) ui_quit = 1; dlog_flush(0); }
 
 int ui_hover(int x, int y, int w, int h) {
     return in_ptr.valid && in_ptr.x >= x && in_ptr.x < x + w && in_ptr.y >= y && in_ptr.y < y + h;
