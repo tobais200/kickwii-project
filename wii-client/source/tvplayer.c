@@ -64,7 +64,7 @@ enum { B_FREE = 0, B_FULL, B_QUEUED };
 static short *blk[NBLK];
 static double blk_pts[NBLK];
 static volatile int blk_state[NBLK];
-static volatile int play_next = 0, voice_on = 0, starved = 0;
+static volatile int play_next = 0, voice_on = 0, starved = 0, st_starve = 0;
 static int wr_blk = 0, wr_fill = 0;
 static volatile double clk_pts = 0;
 static volatile u64 clk_t0 = 0;
@@ -201,7 +201,7 @@ static void voice_cb(s32 v) {
             play_next = (k + 1) % NBLK;
             starved = 0;
         }
-    } else starved = 1;
+    } else { if (!starved) st_starve++; starved = 1; }
 }
 
 static void voice_start(void) {
@@ -1086,6 +1086,21 @@ static void *vid_thread(void *arg) { vid_thread_body(arg); vid_done = 1; return 
 
 /* ================================================================== hilo principal */
 static void wd_tick(void);
+/* v1.6: medicion de tirones (se registra cada 10 s en log.txt como "TIRONES"):
+ *   gap   = tiempo entre dos cuadros nuevos mostrados mayor a 1,5 veces la duracion del cuadro (se nota como tiron)
+ *   skip  = cuadros listos que se descartaron sin mostrar porque ya venia uno mas nuevo
+ *   late  = cuadro mostrado con el reloj del audio mas de 80 ms adelantado
+ *   loop  = el hilo principal tardo mas de 50 ms entre dos pedidos de cuadro
+ *   starve= el DSP se quedo sin audio */
+static struct { int shown, skip, gap, gapmax, late, latemax, loop, loopmax, starve0, vqmin, vqmax, tot_shown, tot_gap, tot_late, tot_loop, tot_skip; u64 t0; } st = { .vqmin = 1 << 30 };
+static u64 st_last_call = 0, st_last_new = 0; static double st_last_pts = -1;
+static void st_log(u64 now) {
+    st.tot_shown += st.shown; st.tot_gap += st.gap; st.tot_late += st.late; st.tot_loop += st.loop; st.tot_skip += st.skip;
+    dlog("TIRONES: 10s: mostrados %d, saltados %d, gap>1,5x %d (max %d ms), tarde>80ms %d (max %d ms), hilo>50ms %d (max %d ms), audio-sin-datos %d, decod-descartados %d, cola video %d..%d, colas seg %d, dec %u us/cuadro | TOTAL mostrados %d gap %d tarde %d hilo %d saltados %d",
+         st.shown, st.skip, st.gap, st.gapmax, st.late, st.latemax, st.loop, st.loopmax, st_starve - st.starve0, ndropped, st.vqmin == (1 << 30) ? 0 : st.vqmin, st.vqmax, sq_count,
+         nframes ? (unsigned)(tp_dec_us / nframes) : 0, st.tot_shown, st.tot_gap, st.tot_late, st.tot_loop, st.tot_skip);
+    st.shown = st.skip = st.gap = st.gapmax = st.late = st.latemax = st.loop = st.loopmax = 0; st.starve0 = st_starve; st.vqmin = 1 << 30; st.vqmax = 0; st.t0 = now;
+}
 const tv_pic_t *tp_picture(void) {
     int i, valid = 0, best = -1, minp = -1;
     double clock = tp_clock(&valid);
@@ -1094,6 +1109,8 @@ const tv_pic_t *tp_picture(void) {
         /* volvemos de un menu: no contar ese tiempo como video congelado */
         last_show_t = now0; last_clk_move = now0;
     }
+    if (pstate == TP_PLAYING && st_last_call && !paused) { int dt = (int)ticks_to_millisecs(now0 - st_last_call); if (dt > 50 && dt < 2000) { st.loop++; if (dt > st.loopmax) st.loopmax = dt; } }
+    st_last_call = now0;
     last_pic_call = now0;
     if (pstate == TP_IDLE) return NULL;
     wd_tick();
@@ -1113,7 +1130,15 @@ const tv_pic_t *tp_picture(void) {
     if (best >= 0) {
         if (!has_audio && (!anchor_ok || fabs(pics[best].pts - clock) > 2.5)) { anchor_pts = pics[best].pts; anchor_t = gettime(); anchor_ok = 1; }
         for (i = 0; i < NPIC; i++)
-            if (i != best && pic_state[i] == P_READY && pics[i].pts <= pics[best].pts) pic_state[i] = P_FREE;
+            if (i != best && pic_state[i] == P_READY && pics[i].pts <= pics[best].pts) { pic_state[i] = P_FREE; st.skip++; }
+        if (pstate == TP_PLAYING && !paused) {
+            double dp = st_last_pts >= 0 ? pics[best].pts - st_last_pts : 0;
+            int gap = st_last_new ? (int)ticks_to_millisecs(now0 - st_last_new) : 0;
+            if (dp > 0.005 && dp < 0.25 && gap > dp * 1500 + 8 && gap < 5000) { st.gap++; if (gap > st.gapmax) st.gapmax = gap; }
+            if (valid) { int late = (int)((clock - pics[best].pts) * 1000); if (late > 80 && late < 5000) { st.late++; if (late > st.latemax) st.latemax = late; } }
+            st.shown++;
+        }
+        st_last_pts = pics[best].pts; st_last_new = now0;
         if (cur_pic >= 0 && cur_pic != best) pic_state[cur_pic] = P_FREE;
         pic_state[best] = P_CUR;
         cur_pic = best;
@@ -1123,6 +1148,7 @@ const tv_pic_t *tp_picture(void) {
     }
     LWP_MutexUnlock(mtx);
     u64 now = gettime();
+    if (pstate == TP_PLAYING && !paused) { int q = vq_count(); if (q < st.vqmin) st.vqmin = q; if (q > st.vqmax) st.vqmax = q; if (!st.t0) st.t0 = now; if (ticks_to_millisecs(now - st.t0) >= 10000) st_log(now); }
     if (!fps_t) fps_t = now;
     if (ticks_to_millisecs(now - fps_t) >= 1000) { fps_val = fps_cnt * 1000.0 / ticks_to_millisecs(now - fps_t); fps_cnt = 0; fps_t = now; }
     return cur_pic >= 0 ? &pics[cur_pic] : NULL;

@@ -1021,7 +1021,7 @@ static int event_card(const kstream_t *s, int idx, int x, int y, int w, int h, i
         if (nch > 1) snprintf(nm, sizeof nm, "%s +%d", s->name, nch - 1); else snprintf(nm, sizeof nm, "%s", s->name);
         int avail = x + w - nx;
         text_bold(&font_small, nx, ty - 5, nm, C_TEXT);
-        gfx_text_fit(&font_small, nx, ty + 13, T("Canales participantes"), C_DIM, avail);
+        gfx_text_fit(&font_small, nx, ty + 13, nch > 0 ? T("Canales participantes") : (s->cat[0] ? s->cat : T("En vivo")), C_DIM, avail);   /* v1.6: directo suelto (sin evento): su categoria */
         if (gfx_text_w(&font_small, nm) > avail) gfx_text_fit(&font_small, nx, ty - 5, nm, C_TEXT, avail);
         int cy = ty + 34, cx = tx;
         cx += ev_chip(cx, cy, ev_cat_label(s)); if (cx != tx) cx += 6;
@@ -2889,24 +2889,34 @@ static void load_strip(int k) {
     hstrip_state[k] = 1; hstrip_sel[k] = 0; hsc[2 + NEV + k] = hsc_t[2 + NEV + k] = 0;
     LOG("tira %s (id %lu): %d directos", cats[k], id, hstrip[k].n);
 }
+static u64 ev_t_loaded = 0, ev_t_home = 0;
+/* v1.6: la tira se pide al entrar y se REFRESCA: cada 5 min en el Inicio, al volver al Inicio si pasaron 60 s, y
+ * a los 30 s si fallo. Si el refresco falla se conserva la lista anterior. */
 static void load_events(void) {
-    char err[220] = ""; int r;
+    char err[220] = ""; int r; klist_t nw = { NULL, 0, 0 }; char oldsel[48] = "";
+    if (ev_state > 0 && ev_n && ev_sel[0] < ev_live.n) snprintf(oldsel, sizeof oldsel, "%s", ev_live.v[ev_sel[0]].slug);
     ui_backdrop_suspend(1);
     sui_busy("KickWii", T("Cargando eventos..."));
-    BUSY(r = kw_events(&ev_live, err, sizeof err));
-    if (r < 0) { dlog("eventos: %s", err); klist_clear(&ev_live); }
-    { klist_t *L = &ev_live; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) { L->v[o] = L->v[i]; if (i < KEV_OUT && o < KEV_OUT) kw_evx[o] = kw_evx[i]; } o++; } L->n = o; }
-    klist_clear(&ev_feat);
+    BUSY(r = kw_events(&nw, err, sizeof err));
+    if (r < 0) dlog("eventos: %s", err);
     sui_busy_end();
     ui_backdrop_suspend(0);
+    ev_t_loaded = gettime();
+    if (r < 0 && ev_live.n) { klist_clear(&nw); dlog("tira Eventos: no se pudo refrescar, queda la lista anterior (%d)", ev_live.n); return; }
+    if (r < 0) klist_clear(&nw);
+    { klist_t *L = &nw; int i, o = 0; for (i = 0; i < L->n; i++) { if (hidden_by_filter(&L->v[i])) continue; if (o != i) { L->v[o] = L->v[i]; if (i < KEV_OUT && o < KEV_OUT) kw_evx[o] = kw_evx[i]; } o++; } L->n = o; }
+    klist_clear(&ev_live); ev_live = nw;
+    klist_clear(&ev_feat);
     ev_n = 0;
     if (ev_live.n) ev_kind[ev_n++] = EVK_LIVE;
     ev_state = r < 0 && !ev_n ? -1 : 1;   /* listo (con o sin tira); -1: fallo, tampoco hay tira */
     /* si la fila de eventos no existe, el foco y el scroll pasan a la fila valida mas cercana */
     if (!home_row_ok(home_row)) { int n = home_row_step(home_row, 1); home_row = home_row_ok(n) ? n : home_row_step(home_row, -1); if (!home_row_ok(home_row)) home_row = 0; }
     if (!home_row_ok(home_srow)) { int n = home_row_step(home_srow, 1); home_srow = home_row_ok(n) ? n : home_row_step(home_srow, -1); if (!home_row_ok(home_srow)) home_srow = 0; }
-    ev_sel[0] = 0; hsc[2] = hsc_t[2] = 0;
-    dlog("tira Eventos: %d tarjetas (%s)", ev_live.n, ev_n ? "visible" : "oculta: no hay eventos especiales");
+    { int k, keep = -1; for (k = 0; oldsel[0] && k < ev_live.n; k++) if (!strcmp(ev_live.v[k].slug, oldsel)) keep = k;
+      ev_sel[0] = keep >= 0 ? keep : 0; if (keep < 0) hsc[2] = hsc_t[2] = 0; }
+    dlog("tira Eventos: %d tarjetas (%s)", ev_live.n, ev_n ? "visible" : "oculta: no hay eventos");
+    home_anim = 1;
 }
 /* cada tarjeta ya es un directo/canal concreto: se abre directo, sin otro pedido */
 static void open_event(int j, int i) {
@@ -3195,6 +3205,14 @@ int main(int argc, char **argv) {
             { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x ayuda_x0=%d", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d, ui_hint_x0); lr = home_row; lh = h_act; } }
 #endif
             if (ev_want) { ev_want = 0; if (ev_state == 0 && !active_category.id) { load_events(); continue; } }
+            {   /* v1.6: refresco de la tira Eventos (ver load_events) */
+                u64 now = gettime(); int away = ev_t_home && ticks_to_millisecs(now - ev_t_home) > 20000;
+                ev_t_home = now;
+                if (ev_state != 0 && !active_category.id && !(d & 0xFFFF)) {
+                    long age = (long)ticks_to_secs(now - ev_t_loaded);
+                    if (ev_state < 0 ? age >= 30 : (age >= 300 || (away && age >= 60))) { dlog("tira Eventos: refresco (%ld s%s)", age, away ? ", de vuelta al Inicio" : ""); load_events(); continue; }
+                }
+            }
             if (strip_want >= 0) { int k = strip_want; strip_want = -1; if (k < home_nstrips()) load_strip(k); continue; }
             if (d & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT | WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) { if (in_ptr.virt) in_ptr.valid = 0; }
             if (!home_row_ok(home_row)) home_row = 0;

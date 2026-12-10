@@ -918,8 +918,8 @@ static void ev_insert(kevlist_t *L, int *lm, const kevent_t *ev, int match, int 
     if (match && lm[0] < KEV_MAX) lm[0]++;
 }
 /* primero los de la categoria Special Events (los "eventos especiales"), despues por directos/espectadores o por fecha */
-static int ev_live_before(const kevent_t *a, const kevent_t *b) { if (a->special != b->special) return a->special; return a->nlive != b->nlive ? a->nlive > b->nlive : a->views >= b->views; }
-static int ev_pre_before(const kevent_t *a, const kevent_t *b) { if (a->special != b->special) return a->special; return strcmp(a->start, b->start) <= 0; }
+static int ev_live_before(const kevent_t *a, const kevent_t *b) { return a->views >= b->views; }   /* v1.6: los de mas espectadores primero */
+static int ev_pre_before(const kevent_t *a, const kevent_t *b) { return strcmp(a->start, b->start) <= 0; }   /* el que empieza antes primero */
 /* directo principal de un evento en vivo: el organizador si esta en vivo; si no, el de mas espectadores solo
  * si duplica al segundo y tiene 50 o mas (si no, es un conjunto de directos sin uno claro: 0 = saltar).
  * El evento destacado por Kick (featured) se muestra igual: con el directo de mas espectadores. */
@@ -971,6 +971,17 @@ static int ev_main_stream(const kevent_t *ev, kstream_t *s, char *err, int esz) 
     return pick != NULL;
 }
 static int ev_has(const klist_t *L, const char *slug) { for (int i = 0; i < L->n; i++) if (!strcmp(L->v[i].slug, slug)) return 1; return 0; }
+/* "2026-12-18T18:00:00Z" -> segundos UTC (0 si no se entiende) */
+static long long ev_epoch(const char *t) {
+    int Y, M, D, h = 0, m = 0, sc = 0;
+    if (!t || sscanf(t, "%d-%d-%d%*c%d:%d:%d", &Y, &M, &D, &h, &m, &sc) < 3) return 0;
+    return sh_clock_epoch(Y, M, D, h, m, sc);
+}
+/* v1.6: un evento "especial" es el de la categoria Special Events o cualquier evento con fecha de fin y de duracion
+ * limitada (hasta 45 dias: tour por Japon, torneos, maratones). Los servidores de roleplay (GTA RP...) no tienen
+ * fin o duran meses: no son eventos especiales. */
+#define EV_MAX_DAYS 45
+#define EV_BIG_VIEWS 100000   /* espectadores del evento: por encima, se muestra aunque no sea del idioma elegido */
 /* un evento del JSON de Kick -> kevent_t; 0 si no sirve (borrador, terminado, apuestas ocultas, sin datos) */
 static int ev_parse(const char *e, kevent_t *ev) {
     char ph[8], cs[64], b[400];
@@ -982,6 +993,13 @@ static int ev_parse(const char *e, kevent_t *ev) {
     jcopy(cat, "name", ev->cat, sizeof ev->cat); jcopy(cat, "slug", cs, sizeof cs);
     if (!k_show_mature && kick_is_gambling(ev->cat, cs)) return 0;
     ev->special = !strcmp(cs, "special-events");
+    {   /* v1.6: evento de duracion limitada (con fin) tambien cuenta; uno que ya termino no se muestra */
+        char st[24], en[24]; long long t0, t1;
+        jcopy(e, "start_time", st, sizeof st); jcopy(e, "end_time", en, sizeof en);
+        t0 = ev_epoch(st); t1 = ev_epoch(en);
+        if (t1 && t0 && t1 - t0 <= (long long)EV_MAX_DAYS * 86400) ev->special = 1;
+        if (t1 && sh_clock_synced() && sh_clock_now() > t1 + 600) return 0;   /* terminado (Kick tarda en pasarlo a "post") */
+    }
     ev->nlive = (int)jnum(jget(e, "num_livestreams"));
     if (ev->phase == KEV_LIVE && ev->nlive <= 0) return 0;   /* "en vivo" sin ningun directo: nada para ver */
     jcopy(e, "id", ev->id, sizeof ev->id);
@@ -1027,6 +1045,7 @@ static void ev_channel_banner(const char *slug, char *out, int sz) {
     sh_resp_free(&r);
 }
 kevx_t kw_evx[KEV_OUT];
+static kevx_t evx_stage[KEV_OUT];   /* v1.6: se arma aca y se publica en kw_evx solo al terminar (la tira puede dibujarse mientras se refresca) */
 /* agrega la tarjeta de un evento (un directo concreto); 1 si se agrego */
 static int ev_card(klist_t *out, const kevent_t *ev) {
     kstream_t tmp; memset(&tmp, 0, sizeof tmp);
@@ -1053,7 +1072,7 @@ static int ev_card(klist_t *out, const kevent_t *ev) {
     {   /* extras para el diseno de kick.com/events (paralelo a out) */
         int ix = out->n - 1; char d[200];
         if (ix >= 0 && ix < KEV_OUT) {
-            kevx_t *x = &kw_evx[ix]; memset(x, 0, sizeof *x);
+            kevx_t *x = &evx_stage[ix]; memset(x, 0, sizeof *x);
             snprintf(d, sizeof d, "%s", ev->desc);
             for (char *q = d; *q; q++) if ((unsigned char)*q < ' ') *q = ' ';
             snprintf(x->desc, sizeof x->desc, "%s", d);
@@ -1067,11 +1086,32 @@ static int ev_card(klist_t *out, const kevent_t *ev) {
     kstream_style(s);
     return 1;
 }
+/* v1.6: sin eventos en vivo, o si Kick no responde, la tira muestra los directos destacados de la portada
+ * (kick.com/stream/featured-livestreams): nunca queda una tira vieja ni vacia */
+#define EV_FALLBACK_N 4
+static int ev_fallback(klist_t *out, int maxn) {
+    klist_t f = { NULL, 0, 0 }; char e2[160]; int i, n = 0;
+    if (kw_featured(&f, e2, sizeof e2) <= 0) { klist_clear(&f); return 0; }
+    for (i = 0; i < f.n && n < maxn && out->n < KEV_OUT; i++) {
+        const kstream_t *src = &f.v[i]; kstream_t *s;
+        if (!src->live || ev_has(out, src->slug)) continue;
+        s = klist_add(out); if (!s) break;
+        *s = *src; s->bio[0] = 0; s->banner[0] = 0;   /* titulo = el del directo; imagen = su miniatura */
+        memset(&evx_stage[out->n - 1], 0, sizeof evx_stage[0]);   /* nch = 0: tarjeta de directo suelto */
+        kstream_style(s);
+        n++;
+    }
+    klist_clear(&f);
+    return n;
+}
+static int ev_live_cards(const klist_t *L) { int i, n = 0; for (i = 0; i < L->n; i++) n += L->v[i].live; return n; }
+static void ev_publish(const klist_t *out) { memcpy(kw_evx, evx_stage, sizeof kw_evx); (void)out; }
 int kw_events(klist_t *out, char *err, int esz) {
-    sh_resp_t r; const char *arr, *e; int lml = 0, lmp = 0, i, nf = 0;
+    sh_resp_t r; const char *arr, *e; int lml = 0, lmp = 0, i, nf = 0, tried = 0;
     char url[160];
     kevlist_t *cl = calloc(3, sizeof(kevlist_t));   /* candidatos (en vivo, proximos, destacado): ~18 KB, solo mientras carga */
     ev_chan_req = 0;
+    memset(evx_stage, 0, sizeof evx_stage);
     if (!cl) { snprintf(err, esz, "%s", T("Sin memoria al cargar directos.")); return -1; }
     kevlist_t *cp = cl + 1, *cf = cl + 2;
 #ifdef TEST_NO_EVENTS
@@ -1094,23 +1134,28 @@ int kw_events(klist_t *out, char *err, int esz) {
         else if (d && *d == '{') { const char *x = jget(d, "event"); if (ev_parse(x && *jws(x) == '{' ? jws(x) : d, &cf->v[0])) { cf->v[0].featured = 1; cf->n = 1; } }
     }
     sh_resp_free(&r);
-    /* 2) eventos especiales en vivo y proximos (categoria Special Events; los demas eventos no van) */
+    /* 2) eventos especiales (categoria Special Events o de duracion limitada) en vivo y proximos */
     if (!kget("https://web.kick.com/api/v1/events/browse", &r, err, esz)) {
         sh_resp_free(&r);
         for (i = 0; i < cf->n; i++) nf += ev_card(out, &cf->v[i]);
-        free(cl); return out->n ? out->n : -1;
+        if (!ev_live_cards(out)) ev_fallback(out, EV_FALLBACK_N);
+        free(cl); ev_publish(out); return out->n ? out->n : -1;
     }
     arr = jpath(jws(r.data), "data.events");
     if (!arr) { snprintf(err, esz, "%s", T("Respuesta inesperada (no es JSON).")); sh_resp_free(&r); free(cl); return -1; }
     for (e = jarr_first(arr); e; e = jarr_next(e)) {
         kevent_t ev;
-        if (!ev_parse(e, &ev) || !ev.special) continue;   /* solo eventos especiales (categoria Special Events) */
+        if (!ev_parse(e, &ev) || !ev.special) continue;   /* solo eventos especiales */
 #ifdef TEST_NO_SPECIALS
         continue;   /* SOLO prueba en Dolphin: dia sin eventos especiales (la tira no debe aparecer) */
 #endif
         int dup = 0; for (i = 0; i < cf->n; i++) if (!strcmp(cf->v[i].id, ev.id)) dup = 1;
         if (dup) continue;
-        int m = ev_lang_ok(e);
+        if (ev.phase == KEV_PRE && sh_clock_synced()) {   /* proximos: solo los de los proximos 30 dias */
+            long long t0 = ev_epoch(ev.start);
+            if (t0 && t0 - sh_clock_now() > 30LL * 86400) continue;
+        }
+        int m = ev_lang_ok(e) || (ev.phase == KEV_LIVE && ev.views >= EV_BIG_VIEWS);   /* v1.6: un evento enorme (tour por Japon...) va en cualquier idioma */
         if (ev.phase == KEV_LIVE) ev_insert(cl, &lml, &ev, m, ev_live_before);
         else ev_insert(cp, &lmp, &ev, m, ev_pre_before);
     }
@@ -1118,12 +1163,17 @@ int kw_events(klist_t *out, char *err, int esz) {
     /* con pocos del idioma elegido se completa con los de otros idiomas; con 3 o mas, solo los del idioma */
     if (lml >= 3) cl->n = lml;
     if (lmp >= 3) cp->n = lmp;
-    /* una sola tira: destacado de Kick, despues especiales en vivo (un directo por evento) y despues proximos */
+    /* una sola tira: destacado de Kick, despues eventos en vivo (un directo por evento) y despues proximos;
+     * se dejan hasta 2 lugares para proximos si los hay */
     for (i = 0; i < cf->n; i++) nf += ev_card(out, &cf->v[i]);
-    for (i = 0; i < cl->n && i < KEV_LIVE_TRY; i++) ev_card(out, &cl->v[i]);
-    for (i = 0; i < cp->n; i++) ev_card(out, &cp->v[i]);
-    dlog("eventos especiales: destacado de Kick %d (tarjetas %d), en vivo %d, proximos %d -> %d tarjetas", cf->n, nf, cl->n, cp->n, out->n);
+    int reserve = cp->n < 2 ? cp->n : 2;
+    for (i = 0; i < cl->n && tried < KEV_LIVE_TRY && out->n < KEV_OUT - reserve; i++, tried++) ev_card(out, &cl->v[i]);
+    int nlive = ev_live_cards(out);
+    if (!nlive) nlive = ev_fallback(out, EV_FALLBACK_N);   /* sin eventos en vivo: destacados de Kick */
+    for (i = 0; i < cp->n && out->n < KEV_OUT; i++) ev_card(out, &cp->v[i]);
+    dlog("eventos: destacado de Kick %d (tarjetas %d), en vivo %d (probados %d, tarjetas %d), proximos %d -> %d tarjetas", cf->n, nf, cl->n, tried, nlive, cp->n, out->n);
     free(cl);
+    ev_publish(out);
     return out->n;
 }
 int kw_featured(klist_t *out, char *err, int esz) {
