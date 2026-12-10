@@ -3040,7 +3040,7 @@ int main(int argc, char **argv) {
         load_live(1);
     }
 #ifdef POLL_DEMO
-    { char oc[48]; if (net && sh_cfg_read("abrir-canal.txt", oc, sizeof(oc)) && oc[0]) open_channel(NULL, oc); }   /* solo capturas de prueba */
+    { char oc[48]; if (net && sh_cfg_read("abrir-canal.txt", oc, sizeof(oc)) && oc[0]) { open_channel(NULL, oc); if (sh_cfg_read("ver-ya.txt", oc, sizeof(oc)) && chan.live > 0) start_watch(); } }   /* solo capturas de prueba */
     {   /* solo pruebas: "abrir-vod.txt" = "slug [indice]" abre el canal y reproduce ese VOD */
         char ov[64]; int vi = 0, tsec = 0;
         if (net && sh_cfg_read("abrir-vod.txt", ov, sizeof(ov)) && ov[0]) {

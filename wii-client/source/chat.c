@@ -15,6 +15,7 @@
 #include "chat_net.h"
 #include "guard.h"
 #include "dlog.h"
+#include "clock_sync.h"
 #include <strings.h>
 #include <curl/curl.h>
 #define NMSG 24
@@ -426,6 +427,7 @@ static void rp_halt(void) { rp_cancel = 1; stop_bounded(&rp_th, &rp_run, &rp_don
 /* main.c: antes de chat_start() de un VOD, "armar" la repeticion (canal, inicio de la emision UTC, duracion); chat_arm_replay(0, ...) la apaga */
 void chat_arm_replay(unsigned long channel_id, const char *start_time, int duration) {
     rp_mode = channel_id != 0; rp_cid = channel_id; rp_dur = duration; rp_t0 = start_time ? rp_epoch(start_time) : 0;
+    if (channel_id) dlog("chat VOD: armado canal %lu inicio '%s' (%lld) dur %d", channel_id, start_time ? start_time : "-", rp_t0, duration);
 }
 static void rp_launch(void) {
     if (!reap(&rp_zom, &rp_done)) return;
