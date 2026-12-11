@@ -9,13 +9,33 @@
 #include "qrcodegen.h"
 #include "tvlink.h"
 void tvlink_screen(void);
+/* v1.7: foco con la cruceta (izq/arriba = anterior, der/abajo = siguiente, A = pulsar) ademas del puntero IR.
+ * El foco solo cuenta si se uso la cruceta o si no hay puntero; mover el puntero lo apaga. */
+typedef struct{int foc,dp,px,py;}nav_t;
+static int nav_step(nav_t*n,u32 d,const int*ids,int cnt){
+ if(n->px==-9999){n->px=in_ptr.x;n->py=in_ptr.y;}
+ else if(abs(in_ptr.x-n->px)>16||abs(in_ptr.y-n->py)>16){n->dp=0;n->px=in_ptr.x;n->py=in_ptr.y;}
+ if(n->foc>=cnt){n->foc=cnt-1;}
+ if(n->foc<0){n->foc=0;}
+ if(d&(WPAD_BUTTON_LEFT|WPAD_BUTTON_UP)){n->foc=(n->foc+cnt-1)%cnt;n->dp=1;}
+ if(d&(WPAD_BUTTON_RIGHT|WPAD_BUTTON_DOWN)){n->foc=(n->foc+1)%cnt;n->dp=1;}
+ return(n->dp||!in_ptr.valid)?ids[n->foc]:-1;
+}
 #define OX ((SCR_W-640)/2)
 static void wrap(int x,int y,const char*s,int w,u32 color){char**lines;int n=ui_wrap(&font_body,s,w,&lines);for(int i=0;i<n;i++){gfx_text(&font_body,x,y+i*20,lines[i],color);free(lines[i]);}free(lines);}
 void qr_draw(const char*url){uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(20)],tmp[sizeof(qr)];if(!url[0]||!qrcodegen_encodeText(url,tmp,qr,qrcodegen_Ecc_LOW,1,20,qrcodegen_Mask_AUTO,true))return;int n=qrcodegen_getSize(qr),scale=220/(n+8),x=42+OX+(220-(n+8)*scale)/2,y=100;gfx_rect(x,y,(n+8)*scale,(n+8)*scale,0xffffff);for(int j=0;j<n;j++)for(int i=0;i<n;i++)if(qrcodegen_getModule(qr,i,j))gfx_rect(x+(i+4)*scale,y+(j+4)*scale,scale,scale,0);}
-void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
+void auth_screen(void){nav_t nv={0,0,-9999,0};thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
  if(auth_due())auth_ensure();
  if(auth_configured()&&!auth_ready()&&!auth_has_session()&&!auth_url()[0]){gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Iniciar sesión"));ui_spinner(120,200,24);gfx_text_c(&font_bold,SCR_W/2,260,T("Preparando QR de autorización..."),C_TEXT);ui_present();auth_begin();}
  while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;auth_poll();
+ enum{NB_NEW,NB_OUT,NB_TV,NB_REN,NB_BACK,NB_N};int ids[NB_N],nid=0,hit[NB_N]={0},any=0;
+ if(auth_configured()){ids[nid++]=NB_NEW;ids[nid++]=NB_OUT;}
+#ifndef WII_TWITCH_AUTH
+ ids[nid++]=NB_TV;
+#endif
+ if(auth_has_session())ids[nid++]=NB_REN;
+ ids[nid++]=NB_BACK;
+ int fc=nav_step(&nv,d,ids,nid);
 #ifdef AUTH_PUBLIC_MOCK
  auth_test_stage=auth_ready()?15:14;
 #endif
@@ -44,44 +64,54 @@ void auth_screen(void){thumbs_pause(1);ui_set_backdrop(NULL);ui_overlay_enter();
   gfx_text_fit(&font_small,42+OX,310,auth_url(),C_DIM,556);
  }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("No se obtuvo un QR. Revisá Internet y pulsá Nuevo QR. Si sigue fallando, contactá al desarrollador."),300,C_TEXT);}
  gfx_rrect(34+OX,332,572,30,8,C_PANEL2,255);gfx_text_fit(&font_small,44+OX,340,auth_status(),C_TEXT,552);
- if(auth_configured()&&ui_button(42+OX,382,168,32,T("Nuevo QR"),IC_NEXT,BS_ACCENT,0))auth_begin();
- if(auth_configured()&&ui_button(220+OX,382,190,32,T("Cerrar sesión"),IC_STOP,BS_NORMAL,0))auth_logout();
- if(auth_has_session()&&ui_button(42+OX,420,270,30,T("Renovar sesión"),IC_NEXT,BS_NORMAL,0))auth_refresh_now();
+ if(auth_configured()){
+  hit[NB_NEW]=ui_button(42+OX,382,168,32,T("Nuevo QR"),IC_NEXT,BS_ACCENT,fc==NB_NEW);
+  hit[NB_OUT]=ui_button(220+OX,382,190,32,T("Cerrar sesión"),IC_STOP,BS_NORMAL,fc==NB_OUT);
+ }
+ if(auth_has_session())hit[NB_REN]=ui_button(42+OX,420,270,30,T("Renovar sesión"),IC_NEXT,BS_NORMAL,fc==NB_REN);
 #ifndef WII_TWITCH_AUTH
- int tv=ui_button(420+OX,382,178,32,tvlink_ready()?T("Cuenta de video"):T("Vincular cuenta"),IC_USER,BS_NORMAL,0);
-#else
- int tv=0;
+ hit[NB_TV]=ui_button(420+OX,382,178,32,tvlink_ready()?T("Cuenta de video"):T("Vincular cuenta"),IC_USER,BS_NORMAL,fc==NB_TV);
 #endif
- int back=ui_button(436+OX,416,162,30,T("Volver"),IC_BACK,BS_NORMAL,0);ui_present();if(back)break;
+ hit[NB_BACK]=ui_button(436+OX,416,162,30,T("Volver"),IC_BACK,BS_NORMAL,fc==NB_BACK);
+ for(int i=0;i<NB_N;i++)any|=hit[i];
+ if(!any&&(d&WPAD_BUTTON_A)&&fc>=0)hit[fc]=1;   /* A sobre el boton con foco (cruceta) */
+ ui_present();
+ if(hit[NB_NEW])auth_begin();
+ if(hit[NB_OUT])auth_logout();
+ if(hit[NB_REN])auth_refresh_now();
+ if(hit[NB_BACK])break;
 #ifndef WII_TWITCH_AUTH
- if(tv)tvlink_screen();
-#else
- (void)tv;
+ if(hit[NB_TV])tvlink_screen();
 #endif
  }
 ui_overlay_leave();}
 #ifndef WII_TWITCH_AUTH
 /* v1.7: vincular la cuenta como la app de TV de Kick (QR que se aprueba en la app del telefono).
  * Esa sesion se usa al pedir los VODs, asi se abren los que son solo para suscriptores. */
-void tvlink_screen(void){
+void tvlink_screen(void){nav_t nv={0,0,-9999,0};
  if(tvlink_ready())tvlink_check();
  if(!tvlink_ready()&&!tvlink_url()[0])tvlink_begin();
  while(SYS_MainLoop()&&!ui_quit){u32 d=in_poll();ui_begin(d);if(d&(WPAD_BUTTON_B|WPAD_BUTTON_HOME))break;
   int r=tvlink_poll();
+  static const int ids[2]={0,1};   /* 0 = Nuevo codigo / Desvincular, 1 = Volver */
+  int fc=nav_step(&nv,d,ids,2);
   gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Vincular cuenta de Kick"));
   if(tvlink_ready()){
    gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta vinculada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,tvlink_name()[0]?tvlink_name():"Kick",C_ACCENT,310);
    wrap(282+OX,150,T("Los VODs se piden con tu cuenta: la app usa los beneficios de tu cuenta, como los VODs solo para suscriptores de los canales a los que estás suscrito."),300,C_TEXT);
   }else if(tvlink_url()[0]){
    qr_draw(tvlink_url());gfx_text_fit(&font_title,282+OX,104,tvlink_code(),C_ACCENT,310);
-   wrap(282+OX,150,T("Escaneá el QR con el teléfono: se abre la app de Kick con tu cuenta. Confirmá que el código coincide y aprobalo."),300,C_TEXT);
+   wrap(282+OX,150,T("Escaneá el QR con la cámara del teléfono: se abre la app de Kick (no el navegador de la PC). Confirmá que el código coincide y aprobalo."),300,C_TEXT);
    wrap(282+OX,260,T("Es el mismo método que usa la app oficial de Kick para TV. No se escribe ninguna contraseña en la Wii."),300,C_DIM);
   }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("El código venció. Pulsá Nuevo código para probar otra vez."),300,C_TEXT);}
   (void)r;
   gfx_rrect(34+OX,332,572,30,8,C_PANEL2,255);gfx_text_fit(&font_small,44+OX,340,tvlink_status(),C_TEXT,552);
-  if(!tvlink_ready()&&ui_button(42+OX,382,190,32,T("Nuevo código"),IC_NEXT,BS_ACCENT,0))tvlink_begin();
-  if(tvlink_ready()&&ui_button(42+OX,382,190,32,T("Desvincular"),IC_STOP,BS_NORMAL,0))tvlink_logout();
-  int back=ui_button(436+OX,416,162,30,T("Volver"),IC_BACK,BS_NORMAL,0);ui_present();if(back)break;
+  int act=!tvlink_ready()?ui_button(42+OX,382,190,32,T("Nuevo código"),IC_NEXT,BS_ACCENT,fc==0):ui_button(42+OX,382,190,32,T("Desvincular"),IC_STOP,BS_NORMAL,fc==0);
+  int back=ui_button(436+OX,416,162,30,T("Volver"),IC_BACK,BS_NORMAL,fc==1);
+  if(!act&&!back&&(d&WPAD_BUTTON_A)&&fc>=0){if(fc==0)act=1;else back=1;}   /* A sobre el boton con foco (cruceta) */
+  ui_present();
+  if(act){if(tvlink_ready())tvlink_logout();else tvlink_begin();}
+  if(back)break;
  }
 }
 #endif

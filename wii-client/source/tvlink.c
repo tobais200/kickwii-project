@@ -69,19 +69,19 @@ void tvlink_rejected(void) {
 }
 
 int tvlink_begin(void) {
-    static const char alpha[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     unsigned char b[22];
     u64 t = gettime();
     srand((unsigned)(t ^ (t >> 32)) ^ (unsigned)rand());
     for (int i = 0; i < (int)sizeof(b); i++) b[i] = (unsigned char)(rand() >> 7) ^ (unsigned char)(gettime() >> (i % 8));
     b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;   /* UUID v4 */
-    snprintf(uuid, sizeof(uuid), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+    snprintf(uuid, sizeof(uuid), "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
              b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
-    for (int i = 0; i < 6; i++) code[i] = alpha[b[16 + i] % (sizeof(alpha) - 1)];
-    code[6] = 0;
+    /* codigo de 6 digitos (100000..999999), como en la app de TV de Kick */
+    unsigned val = ((unsigned)b[16] << 24) | ((unsigned)b[17] << 16) | ((unsigned)b[18] << 8) | b[19];
+    snprintf(code, sizeof(code), "%u", 100000u + (val % 900000u));
     snprintf(url, sizeof(url), "https://kick.com/tv/login?uuid=%s&code=%s", uuid, code);
     started = now_ms(); next_poll = started + TL_POLL_MS; linking = 1;
-    snprintf(info, sizeof(info), "%s", T("Escaneá el QR con el teléfono y aprobalo en la app de Kick"));
+    snprintf(info, sizeof(info), "%s", T("Escaneá el QR con la cámara del teléfono y aprobalo en la app de Kick"));
     return 1;
 }
 
