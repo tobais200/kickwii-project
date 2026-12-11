@@ -17,7 +17,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.6"
+#define TV_VERSION "1.7"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) KickWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/KickWii/"
 #define TV_APP_NAME    "KickWii"

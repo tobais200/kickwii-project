@@ -71,7 +71,7 @@ void tvlink_screen(void){
   gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Vincular cuenta de Kick"));
   if(tvlink_ready()){
    gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta vinculada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,tvlink_name()[0]?tvlink_name():"Kick",C_ACCENT,310);
-   wrap(282+OX,150,T("Los VODs se piden con tu cuenta: si estás suscrito al canal se abren los que son solo para suscriptores."),300,C_TEXT);
+   wrap(282+OX,150,T("Los VODs se piden con tu cuenta: la app usa los beneficios de tu cuenta, como los VODs solo para suscriptores de los canales a los que estás suscrito."),300,C_TEXT);
   }else if(tvlink_url()[0]){
    qr_draw(tvlink_url());gfx_text_fit(&font_title,282+OX,104,tvlink_code(),C_ACCENT,310);
    wrap(282+OX,150,T("Escaneá el QR con el teléfono: se abre la app de Kick con tu cuenta. Confirmá que el código coincide y aprobalo."),300,C_TEXT);

@@ -1776,8 +1776,11 @@ static void draw_vods(void) {
         const kimg_t *im = v->thumb[0] ? thumb_get(v->thumb) : NULL;
         if (im) gfx_blit_scaled_round(im->px, im->w, im->h, x, y, cw, th, 6);
         else { gfx_vgrad(x, y, cw, th, 0x1F3A14, C_BG2); gfx_icon(IC_PLAY, x + cw / 2, y + th / 2, 18, C_DIM); }
-        if (!v->playable) {
-            gfx_rect_a(x, y, cw, th, 0x000000, 150);
+        if (!v->playable) gfx_rect_a(x, y, cw, th, 0x000000, 150);
+        if (v->subonly) {   /* v1.7: VOD solo para suscriptores (se abre con la cuenta vinculada si estas suscrito) */
+            int nw = gfx_text_w(&font_small, "SUB") + 10;
+            gfx_rrect(x + cw - nw - 4, y + 4, nw, 17, 3, C_ACCENT, 240); gfx_text(&font_small, x + cw - nw + 1, y + 5, "SUB", C_DARK);
+        } else if (!v->playable) {
             const char *nb = T("no disponible"); int nw = gfx_text_w(&font_small, nb) + 10;
             gfx_rrect(x + cw - nw - 4, y + 4, nw, 17, 3, C_WARN, 230); gfx_text(&font_small, x + cw - nw + 1, y + 5, nb, C_DARK);
         }
@@ -1935,7 +1938,9 @@ static void draw_channel(void) {
         const kimg_t *im = thumb_get(vd->thumb);
         if (im) blit_cover(im, x, y, vtw, vth, 8);
         else { gfx_rrect(x, y, vtw, vth, 8, 0x1F3A14, 255); gfx_icon(IC_PLAY, x + vtw / 2, y + vth / 2, 18, C_DIM); }
-        if (!vd->playable) {
+        if (vd->subonly) { int sw = gfx_text_w(&font_small, "SUB") + 10; if (!vd->playable) gfx_rect_a(x, y, vtw, vth, 0x000000, 150);
+            gfx_rrect(x + vtw - sw - 5, y + 5, sw, 17, 3, C_ACCENT, 240); gfx_text(&font_small, x + vtw - sw, y + 6, "SUB", C_DARK); }
+        else if (!vd->playable) {
             gfx_rect_a(x, y, vtw, vth, 0x000000, 150);
             const char *nb = T("no disponible"); int nwb = gfx_text_w(&font_small, nb) + 10;
             if (nwb + 8 < vtw) { int bx = x + (vtw - nwb) / 2, bby = y + vth / 2 - 8; gfx_rrect(bx, bby, nwb, 17, 3, C_WARN, 230); gfx_text(&font_small, bx + 5, bby + 1, nb, C_DARK); }
@@ -2586,8 +2591,8 @@ static const char *const about_parts[] = {
     "NO est\xc3\xa1 afiliado, autorizado ni respaldado por Kick (Kick Streaming Pty Ltd) ni por Nintendo. ",
     "\"Kick\" es marca de sus due\xc3\xb1os y se usa solo para decir con qu\xc3\xa9 servicio funciona. ",
     "El \xc3\xad" "cono es arte propio.\n\n",
-    "Solo muestra transmisiones en vivo p\xc3\xba" "blicas y gratuitas, igual que kick.com sin iniciar sesi\xc3\xb3n. ",
-    "Tiene login OAuth opcional para escribir; no accede a contenido pago. Los contenidos pertenecen a sus creadores.\n\n",
+    "Sin cuenta muestra lo mismo que kick.com sin iniciar sesi\xc3\xb3n. ",
+    "Con el login opcional pod\xc3\xa9s escribir en el chat, y si vincul\xc3\xa1s tu cuenta la app usa los beneficios de tu cuenta (VODs para suscriptores). Los contenidos pertenecen a sus creadores.\n\n",
     "M\xc3\xbasica de la intro: \"Clair de lune\" (Suite bergamasque) de Claude Debussy, piano: Laurens Goedhart (2011), ",
     "dominio p\xc3\xba" "blico (Public Domain Mark), v\xc3\xad" "a Wikimedia Commons. Recortada a 45 s y comprimida.\n\n",
     "Software: FFmpeg/libavcodec/libavformat (LGPL 2.1), libcurl, mbedTLS, zlib, libogc, fuente DejaVu Sans, fuente Noto Sans CJK (subconjunto, SIL OFL 1.1). ",
