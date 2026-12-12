@@ -1,6 +1,17 @@
 # kickwii-project
 Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
 
+## What's new in v1.7
+
+A second way to sign in, plus a few login and chat fixes. The Homebrew Channel app still lives in `apps/KickWii/`; the WAD (Title ID `KCKW`) replaces the earlier channel.
+
+- **Two ways to sign in.** The official web login (a QR code or link you open in any phone or PC browser) is still the main one, and there is now also **Vincular cuenta**: a QR code you scan with the Kick mobile app, the same way Kick's TV app links an account. Either way the app uses your account benefits (subscriber-only VODs are marked SUB).
+- **D-Pad on the login screens.** You can move between the buttons and press A without the pointer.
+- **No more freezes while linking.** The link check now runs in the background, so buttons keep responding while the app waits for you to approve it on your phone.
+- **Cleaner chat reconnect.** Going back to a live stream no longer shows a bogus "Chat Kick: HTTP 0" error when the old connection is closed on purpose.
+- **Smaller fixes.** Clearer text after signing out, and more space between the buttons on the login screen. The new texts are translated into all 11 languages.
+- Version 1.7 in `meta.xml` and on screen.
+
 ## What's new in v1.6
 
 Live-updating events, smoother playback, VOD chat replay, a fast emote keyboard and reliable exit.
