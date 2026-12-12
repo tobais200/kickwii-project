@@ -64,6 +64,7 @@ static int public_post(const char *url,const char *body,char *out,int size) {
  chat_net progress={.running=&run};curl_easy_setopt(c,CURLOPT_NOPROGRESS,0L);curl_easy_setopt(c,CURLOPT_XFERINFOFUNCTION,cn_progress);curl_easy_setopt(c,CURLOPT_XFERINFODATA,&progress);
  struct curl_slist *h=NULL;h=curl_slist_append(h,"Content-Type: application/json");h=curl_slist_append(h,"Origin: https://kick.com");h=curl_slist_append(h,"Accept: application/json");curl_easy_setopt(c,CURLOPT_HTTPHEADER,h);
  CURLcode rc=curl_easy_perform(c);long code=0;curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&code);curl_slist_free_all(h);curl_easy_cleanup(c);last_http=code;
+ if(rc==CURLE_ABORTED_BY_CALLBACK||!run)return 0;   /* chat_stop() corto el pedido a proposito: no es un error, ni estado ni log */
  if(rc!=CURLE_OK||code!=200){snprintf(status,sizeof(status),"Chat Kick: HTTP %ld / curl %d",code,rc);dlog("chat: pedido de conexion fallo (HTTP %ld, curl %d: %.60s)",code,(int)rc,err);return 0;}return 1;
 }
 static void copy_field(const char *o,const char *key,char *out,int size){const char *v=o?jget(o,key):NULL;out[0]=0;if(v&&!jis_null(v))jstr(v,out,size);}

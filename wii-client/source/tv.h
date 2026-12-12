@@ -200,6 +200,7 @@ int  kw_health(char *err, int esz);
 /* lista en vivo (24 por pagina). after = cursor ("" la primera vez; se actualiza). */
 int  kw_live(char *after, int asz, klist_t *out, int *more, char *err, int esz);
 int sh_request_bg(const char *url,const char *const *headers,sh_resp_t *r,const volatile int *cancel);
+int sh_request_bg_m(const char *method,const char *url,const char *const *headers,const char *body,sh_resp_t *r,const volatile int *cancel);
 int kw_category_live(unsigned long id,char *after,int asz,klist_t *out,int *more,char *err,int esz);
 int  kw_search(const char *q, klist_t *out, char *err, int esz);
 /* tira "Eventos" del Inicio: SOLO eventos especiales (como el del tour por Japon), con la misma API publica y sin

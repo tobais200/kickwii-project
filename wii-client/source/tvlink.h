@@ -10,7 +10,10 @@ const char *tvlink_token(void);       /* NULL sin cuenta */
 const char *tvlink_name(void);
 const char *tvlink_status(void);
 int  tvlink_begin(void);              /* nuevo codigo + URL del QR */
-int  tvlink_poll(void);               /* 1 vinculada, 0 esperando, -1 vencido/error */
+int  tvlink_poll(void);               /* 1 vinculada, 0 esperando, -1 vencido/error, 2 la cuenta guardada ya no vale (vincular otra vez).
+                                       * No bloquea: los pedidos a Kick corren en un hilo y esto solo recoge el resultado. */
+void tvlink_check_async(void);        /* como tvlink_check pero en segundo plano; el resultado sale por tvlink_poll */
+void tvlink_cancel(void);             /* al salir de la pantalla: corta el pedido en curso, sin esperar */
 const char *tvlink_url(void);
 const char *tvlink_code(void);
 void tvlink_logout(void);

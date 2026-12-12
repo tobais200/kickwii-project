@@ -150,6 +150,10 @@ static int request_impl(const char *method, const char *url, const char *const *
 int sh_request(const char *m,const char *u,const char *const *h,const char *b,const char *ua,sh_resp_t *r) {
     return request_impl(m,u,h,b,ua,r,0,NULL);
 }
+/* v1.7: pedido en segundo plano (GET o POST) que se corta cuando *cancel pasa a 1. Nunca toca la UI. */
+int sh_request_bg_m(const char *m,const char *u,const char *const *h,const char *b,sh_resp_t *r,const volatile int *cancel) {
+    return request_impl(m,u,h,b,NULL,r,1,cancel);
+}
 int sh_request_bg(const char *u,const char *const *h,sh_resp_t *r,const volatile int *cancel) {
     return request_impl("GET",u,h,NULL,NULL,r,1,cancel);
 }
