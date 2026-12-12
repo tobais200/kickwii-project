@@ -16,6 +16,8 @@
 #include "guard.h"
 #include "dlog.h"
 #include "clock_sync.h"
+#include "emote_text.h"
+#include "chat_emote.h"
 #include <strings.h>
 #include <curl/curl.h>
 #define NMSG 24
@@ -26,22 +28,19 @@ static void clear_messages(void){LWP_MutexLock(mtx);head=count=0;gen++;LWP_Mutex
 #define NEMO 48
 static unsigned long emo_id[NEMO];static char emo_name[NEMO][32];static int emo_n;
 static char me[64];static volatile int my_badges;
-static void emote_seen(unsigned long id,const char*name){if(!id||!name[0])return;for(int i=0;i<emo_n;i++)if(emo_id[i]==id)return;int k=emo_n<NEMO?emo_n++:(int)(id%NEMO);emo_id[k]=id;snprintf(emo_name[k],32,"%s",name);}
-/* "[emote:123:KEKW]" -> ":KEKW:" (la fuente de la Wii no dibuja imagenes en el chat). */
-/* ademas guarda donde quedo cada ":nombre:" para dibujar la imagen del emote. */
-static void emote_display_m2(const char*in,char*out,int cap,tchat_t*m,int seen){int j=0;if(m)m->ne=0;for(int i=0;in[i]&&j<cap-1;){if(!strncmp(in+i,"[emote:",7)){const char*a=in+i+7,*c1=strchr(a,':'),*e=c1?strchr(c1+1,']'):NULL;if(c1&&e&&e-c1<34&&c1>a&&c1-a<16){char nm[34];int n=(int)(e-c1-1);memcpy(nm,c1+1,n);nm[n]=0;if(seen&&mtx_ok)emote_seen(strtoul(a,NULL,10),nm);int k=snprintf(out+j,cap-j,":%s:",nm);if(k<0||k>=cap-j)break;
-  if(m&&m->ne<8&&j<256&&k<256){int ok=1;for(const char*q=a;q<c1;q++)if(*q<'0'||*q>'9')ok=0;if(ok){m->eat[m->ne]=j;m->elen[m->ne]=k;snprintf(m->eid[m->ne],sizeof(m->eid[0]),"%.*s",(int)(c1-a),a);m->ne++;}}
-  j+=k;i=(int)(e-in)+1;continue;}}out[j++]=in[i++];}out[j]=0;}
-static void emote_display_m(const char*in,char*out,int cap,tchat_t*m){emote_display_m2(in,out,cap,m,1);}
-void emote_display(const char*in,char*out,int cap){emote_display_m(in,out,cap,NULL);}
-/* vista previa del teclado (no anota "vistos") */
-void emote_parse_preview(const char*in,tchat_t*m){memset(m,0,sizeof(*m));emote_display_m2(in,m->text,sizeof(m->text),m,0);}
+static void emote_seen(unsigned long id,const char*name){if(!id||!name[0]||strlen(name)>=32)return;   /* un nombre cortado no sirve para enviar */for(int i=0;i<emo_n;i++)if(emo_id[i]==id)return;int k=emo_n<NEMO?emo_n++:(int)(id%NEMO);emo_id[k]=id;snprintf(emo_name[k],32,"%s",name);}
+/* "[emote:123:KEKW]" -> ":KEKW:" (la fuente de la Wii no dibuja imagenes en el chat). La conversion y el registro de donde
+   quedo cada ":nombre:" para dibujar la imagen viven en emote_text.c / chat_emote.c (probados en el host). Nunca queda el
+   "[emote:" ni el id numerico en el texto mostrado. */
+static void emote_seen_cb(unsigned long id,const char*name){if(mtx_ok)emote_seen(id,name);}
+static void emote_display_m(const char*in,tchat_t*m){emote_fill(in,m,emote_seen_cb);}
+void emote_display(const char*in,char*out,int cap){emote_text_plain(in,out,cap);}
 int emote_url(const char*id,char*out,int cap){if(!id||!id[0]||strlen(id)>20)return 0;for(const char*q=id;*q;q++)if(*q<'0'||*q>'9')return 0;snprintf(out,cap,"https://files.kick.com/emotes/%s/static",id);return 1;}
 static void push_full(const char *name,const char *text,const char *color,const char*id,unsigned long uid,int badge,int echo,int sys) {
- char shown[200];LWP_MutexLock(mtx);emote_display(text,shown,sizeof(shown));
+ char shown[TC_TEXT];LWP_MutexLock(mtx);emote_display(text,shown,sizeof(shown));
  if(!echo&&!sys&&id&&id[0])for(int k=0;k<count&&k<8;k++){tchat_t*o=&ring[(head+count-1-k)%NMSG];if(o->echo&&!strcasecmp(o->name,name)&&!strcmp(o->text,shown)){snprintf(o->id,sizeof(o->id),"%s",id);o->uid=uid;o->badge=badge;o->echo=0;gen++;LWP_MutexUnlock(mtx);return;}}
  if(count==NMSG){head=(head+1)%NMSG;count--;}
- tchat_t *m=&ring[(head+count++)%NMSG];memset(m,0,sizeof(*m));snprintf(m->name,sizeof(m->name),"%s",name);if(sys)snprintf(m->text,sizeof(m->text),"%s",shown);else emote_display_m(text,m->text,sizeof(m->text),m);m->sys=sys;
+ tchat_t *m=&ring[(head+count++)%NMSG];memset(m,0,sizeof(*m));snprintf(m->name,sizeof(m->name),"%s",name);if(sys)snprintf(m->text,sizeof(m->text),"%s",shown);else emote_display_m(text,m);m->sys=sys;
  if(id)snprintf(m->id,sizeof(m->id),"%s",id);m->uid=uid;m->badge=badge;m->echo=echo;
  m->color=color[0]=='#'?strtoul(color+1,NULL,16)&0xffffff:C_ACCENT;
  if(((m->color>>16)*3+((m->color>>8)&255)*6+(m->color&255))<600)m->color=gfx_mix(m->color,0xffffff,110);
@@ -306,7 +305,7 @@ static void chat_retry_pending(void){if(pending_start&&th_done&&th==LWP_THREAD_N
 #define RP_MAX 160
 #define RP_WIN 10      /* segundos por ventana */
 #define RP_AHEAD 14    /* cuanto por delante de la reproduccion se baja */
-typedef struct { long long t; char name[28], text[200], color[16], id[48]; unsigned long uid; int badge; } rpmsg_t;
+typedef struct { long long t; char name[28], text[TC_TEXT], color[16], id[48]; unsigned long uid; int badge; } rpmsg_t;
 static rpmsg_t rp_buf[RP_MAX]; static int rp_n;
 static volatile int rp_run, rp_done = 1, rp_cancel; static lwp_t rp_th = LWP_THREAD_NULL, rp_zom = LWP_THREAD_NULL;
 static unsigned long rp_cid; static long long rp_t0; static int rp_dur;
@@ -532,6 +531,13 @@ void chat_test_soak(int k){char t[400];int n=sizeof(soak_em)/sizeof(soak_em[0]);
 #endif
 #ifdef AUTOTEST_EMOTES
 void chat_test_inject(void){if(!mtx_ok)return;
+ /* v1.8.1: muchos emotes en un mensaje (antes: solo 8 con imagen y se cortaba a 200 bytes) + fichas rotas: nunca se ve "[emote:ID:nombre]" */
+ push_full("Muchos12","[emote:1730752:emojiAngel] [emote:1730753:emojiAngry] [emote:1730754:emojiAwake] [emote:1730755:emojiBubbly] [emote:1730756:emojiCheerful] [emote:1730758:emojiClown] [emote:1730759:emojiCool] [emote:1730760:emojiCrave] [emote:1730761:emojiCry] [emote:1730762:emojiCurious] [emote:1730765:emojiCute] [emote:1730767:emojiDead] fin","#53FC18","m12",12,0,0,0);
+ { static const char *const q[]={"1730768:emojiDevil","1730769:emojiDJ","1730770:emojiDown","1730772:emojiFire","1730774:emojiGamer","1730775:emojiGlass","1730776:emojiGoofy","1730782:emojiGramps","1730785:emojiGrin","1730786:emojiGrumpy","1730787:emojiHappy","1730788:emojiHmm","1730789:emojiKing","1730790:emojiKiss","1730791:emojiLady","1730792:emojiLoading","1730794:emojiLol","1730796:emojiMan","1730798:emojiNo","1730799:emojiOof","1730800:emojiOooh","1730802:emojiOuch","1730803:emojiRich","1730807:emojiShocked","1730825:emojiSleep","1730827:emojiSmart","1730829:emojiSorry","1730830:emojiStare"};
+   char t[1024]="";for(unsigned k=0;k<sizeof(q)/sizeof(q[0]);k++){char w[64];snprintf(w,sizeof(w),"%s[emote:%s]",k?" ":"",q[k]);strcat(t,w);}   /* ~760 bytes crudos: mas de lo que Kick permite (500), a proposito */
+   push_full("Muchos28",t,"#00BFFF","m28",28,0,0,0);
+   char c[160];snprintf(c,sizeof(c),"cortado [emote:1730831:emojiWink] [emote:1730834:emojiYay] [emote:1730835:emojiYe");push_full("Cortado",c,"#FF7A00","mc",29,0,0,0);
+   push_full("NombreLargo","[emote:1730835:emojiYesaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] [emote:abc:SinId] [emote:99999] fin","#FFD700","ml",30,0,0,0);}
  push_full("PruebaEmotes","hola [emote:39261:emoteA] estatico, [emote:37226:emoteB] y GIF [emote:4148074:emoteGif] con texto largo para ver como se corta la linea","#53FC18","t1",1,0,0,0);
  push_full("Otro","[emote:39261:emoteA][emote:39261:emoteA] [emote:37226:emoteB]","#FF7A00","t2",2,0,0,0);
  /* emotes grandes (GIF con primer cuadro >64 KB, 100-400 KB en total) */

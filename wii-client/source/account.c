@@ -10,6 +10,7 @@
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include "tv.h"
+#include "emote_text.h"
 #include "auth.h"
 #define OX ((SCR_W-640)/2)
 #define APIBUF 32768
@@ -281,7 +282,7 @@ int emote_pick(const char *slug, char *out, int cap) {
     char title[96]; snprintf(title, sizeof title, T("Emotes - kick.com/%s"), em_slug);
     int k = emote_grid(title, it, n, groups, 4, &sel);
     if (k < 0) return 0;
-    snprintf(out, cap, "[emote:%s:%s] ", it[k].id, it[k].name);
+    if (!emote_text_wire(it[k].id, it[k].name, out, cap)) return 0;   /* nunca se inserta un [emote:ID:nombre] cortado */
 #ifdef AUTH_MOCK
     { extern void auth_test_note(const char *); char b[96]; snprintf(b, sizeof b, "emote_pick -> %s", out); auth_test_note(b); }
 #endif

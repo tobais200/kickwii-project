@@ -14,6 +14,7 @@
 #include <wiiuse/wpad.h>
 #include <ogc/lwp.h>
 #include "tv.h"
+#include "emote_text.h"
 #include "guard.h"
 #include "mem2.h"
 #include "dlog.h"
@@ -295,17 +296,7 @@ static void kb_char(char *buf, int max, int *len, int ch) {
  * (redaccion del chat) y los limpia despues; en las demas pantallas quedan en NULL. */
 int (*sui_kb_emote_hook)(char *out, int cap) = NULL;              /* abre la grilla; 1 = out tiene el texto a insertar */
 int (*sui_kb_preview)(const char *buf, int x, int y, int w) = NULL; /* dibuja el campo con imagenes; devuelve x del cursor o -1 */
-static void kb_back(char *buf, int *len) {
-    if (!*len) return;
-    if (buf[*len - 1] == ']') {   /* [emote:ID:nombre] de Kick: se borra entero */
-        char *t = NULL;
-        for (int i = *len - 1; i >= 0; i--) if (!strncmp(buf + i, "[emote:", 7)) { t = buf + i; break; }
-        if (t && !strchr(t, ' ') && strchr(t + 7, ':')) { *len = t - buf; buf[*len] = 0; return; }
-    }
-    (*len)--;
-    while (*len > 0 && ((unsigned char)buf[*len] & 0xC0) == 0x80) (*len)--;
-    buf[*len] = 0;
-}
+static void kb_back(char *buf, int *len) { emote_text_backspace(buf, len); }   /* borra un [emote:ID:nombre] entero o un caracter */
 
 /* ---- teclado en pantalla: capa estatica cacheada + redibujo de rectangulos sucios ----
  * Antes cada cuadro volvia a dibujar el fondo completo (draw_home/etc.), la capa oscura, el panel,
@@ -776,13 +767,8 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
         if (fire == -3) {   /* grilla de emotes; inserta separado por espacios */
             char ins[96] = "";
             if (sui_kb_emote_hook(ins, sizeof ins) && ins[0]) {
-                int need = strlen(ins) + 2;
-                if (len + need <= max) {
-                    if (len && buf[len - 1] != ' ') buf[len++] = ' ';
-                    memcpy(buf + len, ins, strlen(ins)); len += strlen(ins);
-                    if (buf[len - 1] != ' ') buf[len++] = ' ';
-                    buf[len] = 0;
-                } else ui_toast(T("No entra: el mensaje ya está lleno."));
+                /* el token entra completo o no entra: nunca queda un [emote:ID:nombre] cortado */
+                if (!emote_text_insert(buf, max, &len, ins)) ui_toast(T("No entra: el mensaje ya está lleno."));
             }
             wait_release();
             need_full = 1;   /* la grilla de emotes pisó el lienzo: capa estatica de nuevo */

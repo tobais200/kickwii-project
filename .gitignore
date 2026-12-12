@@ -18,3 +18,4 @@ build/
 # Public CA certificate bundle (needed for HTTPS, not a secret)
 !wii-client/data/cacert.pem
 __pycache__/
+wii-client/tests/host/test-emotes

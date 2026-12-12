@@ -5,6 +5,7 @@
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include "tv.h"
+#include "emote_text.h"
 #include "auth.h"
 #include "qrcodegen.h"
 #include "tvlink.h"
@@ -122,10 +123,12 @@ void tvlink_screen(void){nav_t nv={0,0,-9999,0};
 }
 #endif
 /* tecla Emotes del teclado (grilla con imagenes) y vista previa con imagenes */
+#define KB_PREV_TAIL 300
 static const char *kb_chan;
 static int kb_emote(char*out,int cap){if(!emote_pick(kb_chan,out,cap))return 0;size_t n=strlen(out);while(n&&out[n-1]==' ')out[--n]=0;return n>0;}
-static int kb_preview(const char*buf,int x,int y,int w){if(!strstr(buf,"[emote:"))return -1;const char*s=buf;size_t L=strlen(buf);
- if(L>190){s=buf+L-190;const char*q=strchr(s,' ');if(q)s=q+1;}static tchat_t m;emote_parse_preview(s,&m);return emote_preview_draw(&m,x,y,w);}
+static int kb_preview(const char*buf,int x,int y,int w){if(!strstr(buf,"[emote"))return -1;
+ /* solo se ve el final del campo; nunca se parte en medio de un [emote:ID:nombre] (se veria el id) */
+ static tchat_t m;emote_parse_preview(emote_text_preview_tail(buf,KB_PREV_TAIL),&m);return emote_preview_draw(&m,x,y,w);}
 static void append(char*text,size_t cap,const char*add){size_t n=strlen(text);if(n&&text[n-1]!=' '&&n+1<cap){text[n++]=' ';text[n]=0;}if(n+strlen(add)<cap)strcat(text,add);else ui_toast(T("No entra: el mensaje llegaría al máximo de 500 bytes."));}
 static int pick_mention(char*out,size_t cap){static tchat_t msgs[24];int n=chat_get(msgs,24),k=0;static char names[24][28];char*items[24];
  for(int i=n-1;i>=0;i--){if(msgs[i].sys||!msgs[i].name[0])continue;int dup=0;for(int j=0;j<k;j++)if(!strcmp(names[j],msgs[i].name))dup=1;if(dup||!strcasecmp(msgs[i].name,auth_login()))continue;snprintf(names[k],28,"%s",msgs[i].name);items[k]=names[k];k++;}
@@ -153,13 +156,13 @@ void auth_compose_ex(const char *channel,unsigned long broadcaster,const char*re
 #endif
   if(!ok)break;
   for(;;){
-   char it0[600],*items[5];snprintf(it0,sizeof(it0),T("Enviar\n%s"),text[0]?text:T("(vacío)"));
+   char it0[600],shown[TC_TEXT],*items[5];emote_text_plain(text,shown,sizeof(shown));snprintf(it0,sizeof(it0),T("Enviar\n%s"),shown[0]?shown:T("(vacío)"));
    items[0]=it0;items[1]=T("Agregar emote\nEmotes del canal y los vistos en el chat");items[2]=T("Mencionar a alguien\nInserta @usuario");items[3]=T("Seguir editando");items[4]=T("Descartar mensaje");
    u32 r=sui_list(title,T("A: elegir   B: seguir editando"),items,5,&sel);
    if(r==WPAD_BUTTON_HOME){memset(text,0,sizeof(text));ui_overlay_leave();return;}
    if(r!=WPAD_BUTTON_A||sel==3)break;
    if(sel==4){memset(text,0,sizeof(text));ui_overlay_leave();return;}
-   if(sel==1){char add[64];if(emote_pick(channel,add,sizeof(add)))append(text,sizeof(text),add);continue;}
+   if(sel==1){char add[160];if(emote_pick(channel,add,sizeof(add)))append(text,sizeof(text),add);continue;}
    if(sel==2){char add[40];if(pick_mention(add,sizeof(add)))append(text,sizeof(text),add);continue;}
    {size_t n=strlen(text);while(n&&text[n-1]==' ')text[--n]=0;}   /* sin el espacio que deja el selector */
    if(!auth_message_valid(text)){ui_toast(T("Mensaje vacío, muy largo o con caracteres de control. No enviado."));break;}
@@ -176,3 +179,18 @@ void auth_compose_ex(const char *channel,unsigned long broadcaster,const char*re
  ui_overlay_leave();
 }
 void auth_compose(const char *channel,unsigned long broadcaster){auth_compose_ex(channel,broadcaster,NULL,NULL,NULL);}
+
+#ifdef TEST_KBEMO   /* solo pruebas: abre el teclado del chat con 20 emotes ya puestos (vista previa) y luego la lista "Enviar" con el texto */
+#include "dlog.h"
+void auth_kb_test(void){
+ static const char *const q[]={"1730752:emojiAngel","1730753:emojiAngry","1730754:emojiAwake","1730755:emojiBubbly","1730756:emojiCheerful","1730758:emojiClown","1730759:emojiCool","1730760:emojiCrave","1730761:emojiCry","1730762:emojiCurious","1730765:emojiCute","1730767:emojiDead","1730768:emojiDevil","1730769:emojiDJ","1730770:emojiDown","1730772:emojiFire","1730774:emojiGamer","1730775:emojiGlass","1730776:emojiGoofy","1730782:emojiGramps"};
+ static char text[501];int len=0;text[0]=0;
+ for(unsigned k=0;k<sizeof(q)/sizeof(q[0]);k++){char id[24],nm[48],w[128];const char*c=strchr(q[k],':');snprintf(id,sizeof(id),"%.*s",(int)(c-q[k]),q[k]);snprintf(nm,sizeof(nm),"%s",c+1);if(emote_text_wire(id,nm,w,sizeof(w)))emote_text_insert(text,500,&len,w);}
+ dlog("kbtest: texto de %d bytes con 20 emotes",len);
+ kb_chan="xqc";sui_kb_emote_hook=kb_emote;sui_kb_preview=kb_preview;
+ int ok=sui_text_input_ex("Escribir en el chat","TEST_KBEMO",text,500,"Listo","Escribí tu mensaje");
+ sui_kb_emote_hook=NULL;sui_kb_preview=NULL;
+ dlog("kbtest: teclado devolvio %d (%d bytes)",ok,(int)strlen(text));
+ if(ok){char it0[600],shown[TC_TEXT],*items[2];emote_text_plain(text,shown,sizeof(shown));snprintf(it0,sizeof(it0),"Enviar\n%s",shown);items[0]=it0;items[1]=(char*)"Seguir editando";int sel=0;sui_list("Escribir en el chat","A: elegir   B: seguir editando",items,2,&sel);}
+}
+#endif

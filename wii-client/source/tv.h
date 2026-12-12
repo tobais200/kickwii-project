@@ -289,8 +289,12 @@ int  poll_gen(void);
 extern int k_chat_on;
 /* badge: 1 moderador, 2 broadcaster, 4 suscriptor, 8 VIP. echo = eco local aun sin id de Kick. */
 enum { CB_MOD = 1, CB_OWNER = 2, CB_SUB = 4, CB_VIP = 8 };
-/* ne emotes en text[eat[i]..+elen[i]] (texto ":nombre:"), id de Kick en eid. */
-typedef struct {char name[28],text[200];u32 color;int sys;char id[40];unsigned long uid;int badge,echo;unsigned char ne,eat[8],elen[8];char eid[8][48];} tchat_t;
+/* ne emotes en text[eat[i]..+elen[i]] (texto ":nombre:"), id de Kick (solo digitos, <= 20) en eid.
+ * Un mensaje de Kick tiene hasta 500 bytes: text cabe entero (el texto mostrado nunca es mas largo que el crudo)
+ * y hay lugar para TC_NEMO emotes con imagen; los de mas se muestran como ":nombre:" (nunca "[emote:ID:nombre]"). */
+#define TC_TEXT 512
+#define TC_NEMO 40
+typedef struct {char name[28],text[TC_TEXT];u32 color;int sys;char id[40];unsigned long uid;int badge,echo;unsigned char ne;unsigned short eat[TC_NEMO],elen[TC_NEMO];char eid[TC_NEMO][24];} tchat_t;
 int emote_url(const char *id, char *out, int cap);
 void chat_test_inject(void);            /* chat.c */
 int chat_rich(const void *font, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw);

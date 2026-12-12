@@ -2460,7 +2460,7 @@ static void draw_chat_panel(void) {
     const char *me = auth_ready() ? auth_login() : "";
     char at_me[72]; snprintf(at_me, sizeof(at_me), "@%s", me);
     for (i = n - 1; i >= 0 && y > lim; i--) {
-        char buf[260];
+        char buf[TC_TEXT + 40];   /* nombre (27) + ": " + texto (hasta TC_TEXT-1) */
         int nl_name = strlen(msgs[i].name);
         int rich = !msgs[i].sys && msgs[i].ne;
         if (msgs[i].sys) snprintf(buf, sizeof(buf), "%s", msgs[i].text);
@@ -3204,6 +3204,11 @@ int main(int argc, char **argv) {
         { static u64 tw = 0, tl = 0; static int cnt = 0;
           if (!tw && screen == SCR_WATCH) tw = gettime();
           if (tw && cnt < 6 && ticks_to_millisecs(gettime() - (tl ? tl : tw)) > (tl ? 20000u : 15000u)) { tl = gettime(); cnt++; chat_test_inject(); dlog("bigemo: mensajes inyectados (%d)", cnt); } }
+#endif
+#ifdef TEST_KBEMO   /* solo pruebas: a los 20 s en el Inicio abre el teclado del chat con 20 emotes (ver auth_kb_test) */
+        { static int st = 0; static u64 tb = 0; extern void auth_kb_test(void);
+          if (!tb) tb = gettime();
+          if (!st && screen == SCR_HOME && ticks_to_millisecs(gettime() - tb) > 20000) { st = 1; auth_kb_test(); dlog("kbtest: listo"); } }
 #endif
 #ifdef TEST_LAYER   /* solo pruebas: a los 25 s en el Inicio abre UNA capa modal (1 teclado de Buscar, 2 QR de votar, 3 texto, 4 confirmar, 5 lista Calidad, 6 selector de emotes) para probar que HOME sale desde ella */
         { static int st = 0; static u64 tb = 0;

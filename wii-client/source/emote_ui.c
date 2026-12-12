@@ -17,7 +17,7 @@
 #define EH 18          /* alto del emote dibujado */
 #define LH_EMO 20      /* alto de linea si hay emotes cargados */
 #define LH_TXT 15
-#define MAXT 160
+#define MAXT 400      /* un mensaje de 500 bytes puede tener unas 250 palabras */
 typedef struct { const char *s; int n, w, kind; const kimg_t *im; const kanim_t *an; u32 col; } tok_t;   /* kind 0 texto 1 espacio 2 emote 3 nombre */
 
 /* ---- emotes animados visibles ----
