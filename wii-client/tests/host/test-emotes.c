@@ -249,6 +249,66 @@ int main(void) {
       emote_text_plain(buf, out, sizeof out); CHECK(!strcmp(out, "gg :KEKW: :Pog: :LUL: ")); CHECK(!strcmp(buf, "gg [emote:111:KEKW] [emote:222:Pog] [emote:333:LUL] ")); }
     OK();
 
+    /* -- D. Round 38 (Wiibot Tester): malformed ids / spaces / colons must be consumed whole --------------- */
+    printf("D. malformed tokens consumed whole (R38)\n");
+    STEP("D1 30-digit id, 100-digit id, spaces before ':' -> ':KEKW: hola', no digit fragments");
+    { char hundred[160]; memset(hundred, '7', 100); hundred[100] = 0;
+      char in100[256]; snprintf(in100, sizeof in100, "[emote:%s:KEKW] hola", hundred);
+      char in100b[256]; snprintf(in100b, sizeof in100b, "[emote:%s] hola", hundred);
+      char in100c[256]; snprintf(in100c, sizeof in100c, "x [emote:%s", hundred);
+      struct { const char *in, *want; } t[] = {
+        { "[emote:123456789012345678901234567890:KEKW] hola", ":KEKW: hola" },
+        { "[emote:12 :KEKW] hola", ":KEKW: hola" },
+        { in100, ":KEKW: hola" },
+        { in100b, " hola" },
+        { in100c, "x " },
+        { "[emote:12   :KEKW] hola", ":KEKW: hola" },
+        { "[emote: 12:KEKW] hola", ":KEKW: hola" },
+        { "[emote:12 34:KEKW] hola", ":KEKW: hola" },
+        { "[emote:12::KEKW] hola", ":KEKW: hola" },
+        { "[emote:12:::KEKW] hola", ":KEKW: hola" },
+        { "[emote:12: KEKW] hola", ":KEKW: hola" },
+        { "[emote:12:KEKW ] hola", ":KEKW: hola" },
+        { "[emote:12:KE:KW] hola", ":KE: hola" },
+        { "[emote:12 ] hola", " hola" },
+        { "[emote:12 :] hola", " hola" },
+        { "[emote:12:  ] hola", " hola" },
+        { "[emote:12 :", "" },
+        { "[emote:12 hola", " hola" },                 /* not a token any more: user text kept, id dropped */
+        { "[emote:5 b]", " b]" },
+      };
+      for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) { cbn = 0; emote_text_render(t[i].in, out, sizeof out, cb_count, NULL);
+        if (strcmp(out, t[i].want)) printf("\n      '%.60s' -> '%s' (want '%s')\n", t[i].in, out, t[i].want);
+        CHECK(!strcmp(out, t[i].want)); CHECK(!strstr(out, "emote")); CHECK(cbn == 0); } }
+    OK();
+    STEP("D2 the clean form still gives an image (callback) and spaces/long ids never do");
+    { cbn = 0; emote_text_render("[emote:12:KEKW]", out, sizeof out, cb_rec, NULL); CHECK(cbn == 1 && !strcmp(cbr[0].id, "12"));
+      cbn = 0; emote_text_render("[emote:12345678901234567890:KEKW]", out, sizeof out, cb_rec, NULL); CHECK(cbn == 1);
+      cbn = 0; emote_text_render("[emote:123456789012345678901:KEKW]", out, sizeof out, cb_count, NULL); CHECK(cbn == 0 && !strcmp(out, ":KEKW:")); }
+    OK();
+    STEP("D3 fuzz 200000 malformed tokens (digits/spaces/colons/name/']') + ' hola': no digit, no 'emote' left");
+    { unsigned s = 12345u; int bad = 0;
+      for (int it = 0; it < 200000; it++) {
+        char in[512]; int j = 0;
+        #define RND() (s = s * 1103515245u + 12345u, (s >> 16) & 0x7fff)
+        j += sprintf(in + j, "%s[emote:", RND() % 3 ? "" : "a ");
+        int nid = RND() % 130; for (int k = 0; k < nid && j < 400; k++) in[j++] = RND() % 6 ? (char)('0' + RND() % 10) : ' ';
+        int nc = RND() % 3; for (int k = 0; k < nc; k++) in[j++] = ':';
+        int ns = RND() % 3; for (int k = 0; k < ns; k++) in[j++] = ' ';
+        int nn = RND() % 12; for (int k = 0; k < nn; k++) in[j++] = "KEW"[RND() % 3];
+        if (RND() % 4 == 0) { in[j++] = ':'; int m = RND() % 4; for (int k = 0; k < m; k++) in[j++] = 'K'; }
+        ns = RND() % 3; for (int k = 0; k < ns; k++) in[j++] = ' ';
+        if (RND() % 3) in[j++] = ']';
+        in[j] = 0; strcat(in, RND() % 2 ? " hola" : "");
+        emote_text_plain(in, out, sizeof out);
+        int dig = 0; for (const char *q = out; *q; q++) if (*q >= '0' && *q <= '9') dig = 1;
+        if (dig || strstr(out, "emote")) { if (bad++ < 5) printf("\n      '%s' -> '%s'\n", in, out); }
+        /* also through the chat path */
+        memset(&M, 0, sizeof M); emote_fill(in, &M, NULL); if (!spans_ok(&M) || strstr(M.text, "emote")) bad++;
+      }
+      CHECK(bad == 0); }
+    OK();
+
     printf("\n%d checks, %d failed\n", nchecks, nfail);
     puts(nfail ? "RESULT: FAIL" : "RESULT: PASS");
     return nfail ? 1 : 0;

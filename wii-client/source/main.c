@@ -2418,7 +2418,7 @@ static void draw_points_fs(void) {
     }
 }
 static void draw_chat_panel(void) {
-    static tchat_t msgs[24];
+    static tchat_t msgs[24] KW_MEM2_BSS("chat_draw");   /* ~41 KB: en MEM2 */
     int n = chat_get(msgs, 24), i, k;
     int bot = SCR_H - BAND_H;
     chat_anim_begin();   /* la lista de emotes animados se arma de nuevo */

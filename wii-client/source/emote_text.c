@@ -11,37 +11,59 @@ static int is_digit(char c) { return c >= '0' && c <= '9'; }
 static int name_ch(unsigned char c) { return c > 32 && c != 127 && c != '[' && c != ']' && c != ':'; }
 
 /* Parses what follows "[emote:" at p. Fills id/name (NUL terminated) and returns:
-   2 = complete valid token (consumed = bytes after "[emote:" through the closing ']')
-   1 = salvaged: has a name but is not a valid complete token (id is "" )
-   0 = nothing usable (only "[emote:" and maybe an id): consumed bytes are to be dropped.
-   *used = bytes consumed after "[emote:". */
+   2 = complete valid token "[emote:DIGITS:NAME]" (1..20 digits, no spaces, name <= EMOTE_NAME_MAX)
+   1 = salvaged: has a name but the token is malformed (id is "")
+   0 = nothing usable: the consumed bytes are dropped.
+   *used = bytes consumed after "[emote:". A malformed token is consumed as a whole (any number of id
+   digits, spaces before ':' or ']', extra colons, spaces around the name), so no digits or ":NAME]"
+   fragment is ever left behind as text. */
+static int is_sp(char c) { return c == ' ' || c == '\t'; }
 static int parse_after(const char *p, char *id, char *name, int *used) {
-    int i = 0, n = 0, valid_id = 1, nd = 0;
+    int i = 0, nd = 0, idlen = 0, nondig = 0, clean = 1, n = 0, total = 0;
     id[0] = name[0] = 0;
-    /* id: up to the first ':' (at most 24 chars, no space, no brackets) */
-    while (p[i] && p[i] != ':' && i < 24 && p[i] != ' ' && p[i] != '[' && p[i] != ']') {
-        if (!is_digit(p[i])) valid_id = 0;
-        if (nd < EMOTE_ID_MAX) id[nd++] = p[i];
-        i++;
+    /* id part: any number of digits; a run of spaces only if a digit, ':' or ']' follows it;
+       at most 24 other characters (no space/brackets) */
+    for (;;) {
+        char c = p[i];
+        if (!c || c == ':' || c == ']' || c == '[') break;
+        if (is_sp(c)) {
+            int k = i; while (is_sp(p[k])) k++;
+            if (p[k] == ':' || p[k] == ']' || is_digit(p[k])) { clean = 0; i = k; continue; }
+            break;
+        }
+        if ((unsigned char)c < 33) break;
+        if (!is_digit(c)) { clean = 0; if (++nondig > 24) break; }
+        if (nd < EMOTE_ID_MAX) id[nd++] = c;
+        idlen++; i++;
     }
     id[nd] = 0;
-    if (p[i] != ':') {                 /* no colon: the whole thing is just a (partial) id: drop it */
+    if (p[i] != ':') {                       /* no name: drop the (partial) id, and a closing ']' */
         if (p[i] == ']') i++;
         *used = i; id[0] = 0; return 0;
     }
-    if (nd == 0 || nd > EMOTE_ID_MAX || i > EMOTE_ID_MAX) valid_id = 0;
-    i++;                                /* ':' */
-    int total = 0;
+    if (idlen < 1 || idlen > EMOTE_ID_MAX) clean = 0;
+    while (p[i] == ':') { if (n++) clean = 0; i++; }      /* "::" */
+    n = 0;
+    {   /* "[emote:12: KEKW]": spaces before a name that is closed by ']' */
+        int k = i; while (is_sp(p[k])) k++;
+        if (k > i) { int m = k; while (name_ch((unsigned char)p[m])) m++; if (m > k && p[m] == ']') { i = k; clean = 0; } }
+    }
     while (p[i] && name_ch((unsigned char)p[i])) {
         if (n < EMOTE_NAME_MAX) name[n++] = p[i];
         total++; i++;
     }
     name[n] = 0;
-    int closed = p[i] == ']', toolong = total > EMOTE_NAME_MAX;
+    if (total > EMOTE_NAME_MAX) clean = 0;
+    if (p[i] != ']') {   /* "KE:KW]", "KEKW  ]", ":  ]": the rest of the token up to its ']' goes too */
+        int k = i; while (p[k] == ':' || name_ch((unsigned char)p[k])) k++;
+        while (is_sp(p[k])) k++;
+        if (p[k] == ']') { i = k; clean = 0; }
+    }
+    int closed = p[i] == ']';
     if (closed) i++;
     *used = i;
     if (!n) { id[0] = 0; return 0; }
-    if (closed && valid_id && !toolong) return 2;
+    if (closed && clean) return 2;
     id[0] = 0;
     return 1;
 }

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tv.h"
+#include "mem2.h"
 #include "gfx.h"
 #include "dlog.h"
 #ifdef TEST_PICK_ABORT
@@ -123,7 +124,7 @@ static int u8len(const char *s) {
 static int rich_static, rich_w;   /* vista previa del teclado: sin animacion; ancho medido */
 int chat_rich(const void *fp, int x, int y, int maxw, const tchat_t *m, u32 namecol, u32 textcol, int draw) {
     const Font *f = (const Font *)fp;
-    static tok_t t[MAXT];
+    static tok_t t[MAXT] KW_MEM2_BSS("chat_tok");
     int nt = 0, pos = 0, e = 0, any = 0, len = strlen(m->text), i;
     char url[160];
     if (m->name[0] && !m->sys) {

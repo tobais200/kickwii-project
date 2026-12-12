@@ -12,6 +12,7 @@
 #include <ogc/mutex.h>
 #include <ogc/lwp_watchdog.h>
 #include "tv.h"
+#include "mem2.h"
 #include "chat_net.h"
 #include "guard.h"
 #include "dlog.h"
@@ -21,7 +22,7 @@
 #include <strings.h>
 #include <curl/curl.h>
 #define NMSG 24
-static tchat_t ring[NMSG];static int head,count,mtx_ok;
+static tchat_t ring[NMSG] KW_MEM2_BSS("chat_ring");   /* ~41 KB: en MEM2, no en MEM1 */static int head,count,mtx_ok;
 static volatile int run,gen;static mutex_t mtx;static lwp_t th=LWP_THREAD_NULL;
 static unsigned long channel_id,room_id;static long last_http;static char status[96];static volatile int connected;
 static void clear_messages(void){LWP_MutexLock(mtx);head=count=0;gen++;LWP_MutexUnlock(mtx);}
@@ -306,7 +307,7 @@ static void chat_retry_pending(void){if(pending_start&&th_done&&th==LWP_THREAD_N
 #define RP_WIN 10      /* segundos por ventana */
 #define RP_AHEAD 14    /* cuanto por delante de la reproduccion se baja */
 typedef struct { long long t; char name[28], text[TC_TEXT], color[16], id[48]; unsigned long uid; int badge; } rpmsg_t;
-static rpmsg_t rp_buf[RP_MAX]; static int rp_n;
+static rpmsg_t rp_buf[RP_MAX] KW_MEM2_BSS("chat_rp");   /* ~100 KB: en MEM2 */ static int rp_n;
 static volatile int rp_run, rp_done = 1, rp_cancel; static lwp_t rp_th = LWP_THREAD_NULL, rp_zom = LWP_THREAD_NULL;
 static unsigned long rp_cid; static long long rp_t0; static int rp_dur;
 static long long rp_epoch(const char *t) { int Y, M, D, h = 0, m = 0, sc = 0; if (!t || sscanf(t, "%d-%d-%d%*c%d:%d:%d", &Y, &M, &D, &h, &m, &sc) < 3) return 0; return sh_clock_epoch(Y, M, D, h, m, sc); }

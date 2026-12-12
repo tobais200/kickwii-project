@@ -5,6 +5,7 @@
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include "tv.h"
+#include "mem2.h"
 #include "emote_text.h"
 #include "auth.h"
 #include "qrcodegen.h"
@@ -130,7 +131,7 @@ static int kb_preview(const char*buf,int x,int y,int w){if(!strstr(buf,"[emote")
  /* solo se ve el final del campo; nunca se parte en medio de un [emote:ID:nombre] (se veria el id) */
  static tchat_t m;emote_parse_preview(emote_text_preview_tail(buf,KB_PREV_TAIL),&m);return emote_preview_draw(&m,x,y,w);}
 static void append(char*text,size_t cap,const char*add){size_t n=strlen(text);if(n&&text[n-1]!=' '&&n+1<cap){text[n++]=' ';text[n]=0;}if(n+strlen(add)<cap)strcat(text,add);else ui_toast(T("No entra: el mensaje llegaría al máximo de 500 bytes."));}
-static int pick_mention(char*out,size_t cap){static tchat_t msgs[24];int n=chat_get(msgs,24),k=0;static char names[24][28];char*items[24];
+static int pick_mention(char*out,size_t cap){static tchat_t msgs[24] KW_MEM2_BSS("chat_mention");int n=chat_get(msgs,24),k=0;static char names[24][28];char*items[24];
  for(int i=n-1;i>=0;i--){if(msgs[i].sys||!msgs[i].name[0])continue;int dup=0;for(int j=0;j<k;j++)if(!strcmp(names[j],msgs[i].name))dup=1;if(dup||!strcasecmp(msgs[i].name,auth_login()))continue;snprintf(names[k],28,"%s",msgs[i].name);items[k]=names[k];k++;}
  if(!k){ui_toast(T("Todavía no hay nadie en el chat para mencionar."));return 0;}int sel=0;if(sui_list(T("Mencionar a..."),T("A: elegir   B: volver"),items,k,&sel)!=WPAD_BUTTON_A)return 0;snprintf(out,cap,"@%s ",names[sel]);return 1;}
 void auth_compose_ex(const char *channel,unsigned long broadcaster,const char*reply_id,const char*reply_name,const char*prefill){

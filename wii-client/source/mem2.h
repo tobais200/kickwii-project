@@ -11,6 +11,11 @@
 
 #include <gctypes.h>
 
+/* Big zero-initialised statics that do not need MEM1 (chat buffers): placed in the MEM2 NOLOAD section
+   (.mem2bss.*, see ld/kickwii.ld), zeroed by kickwii_mem2_init() first thing in main(), before any use.
+   Same lifetime/thread rules as a normal static; it only moves the bytes out of MEM1 .bss. */
+#define KW_MEM2_BSS(tag) __attribute__((section(".mem2bss." tag), aligned(32)))
+
 void  kickwii_mem2_init(void);
 void *kickwii_mem2_alloc(u32 size, u32 align);
 u32   kickwii_mem2_bss_start(void);
