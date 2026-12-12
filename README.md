@@ -1,6 +1,17 @@
 # kickwii-project
 Unofficial Kick.com client for the Nintendo Wii (homebrew). Browse live streams, categories and channels, watch live streams, play a channel's recent VODs and popular clips, and use live chat (read anonymously, or write when signed in) directly from the Wii with a Kick-style interface. Active channel polls appear at the top of the live chat (read-only); you pick an option with the D-Pad and open a QR code with A to vote on kick.com from your phone — the Wii does not vote. Installs as a Wii Menu channel (WAD) or a Homebrew Channel app. Since v1.4 it has a new 16:9 interface and runs on Wii, vWii (Wii U) and Wii mini (IOS58); see below.
 
+## What's new in v1.8
+
+Channel points and Daily Rewards on live streams, and a clearer split between the two sign-ins. The Homebrew Channel app still lives in `apps/KickWii/`; the WAD (Title ID `KCKW`) replaces the earlier channel.
+
+- **Web login stays the default.** The QR code or link you open in any phone or PC browser is still the main sign-in.
+- **Optional TV Account ("Cuenta TV").** A separate QR code you scan with the official Kick mobile app (the link does not open in a browser). It is only needed for the points features below; with it the app uses your account benefits.
+- **Channel points balance.** With the TV Account linked, live streams show your points balance in that channel.
+- **Claim Daily Rewards by hand.** When a reward is ready, a button appears and you claim it with the pointer or A. It is never claimed automatically.
+- **Small fixes.** New texts are translated into all 11 languages.
+- Version 1.8 in `meta.xml` and on screen.
+
 ## What's new in v1.7
 
 A second way to sign in, plus a few login and chat fixes. The Homebrew Channel app still lives in `apps/KickWii/`; the WAD (Title ID `KCKW`) replaces the earlier channel.
