@@ -149,7 +149,7 @@ int tvlink_begin(void) {
     snprintf(code, sizeof(code), "%u", 100000u + (val % 900000u));
     snprintf(url, sizeof(url), "https://kick.com/tv/login?uuid=%s&code=%s", uuid, code);
     started = now_ms(); next_poll = started + TL_POLL_MS; linking = 1;
-    snprintf(info, sizeof(info), "%s", T("Escaneá el QR con la cámara del teléfono y aprobalo en la app de Kick"));
+    snprintf(info, sizeof(info), "%s", T("Abrí el QR con la app oficial de Kick del teléfono (no con el navegador) y aprobalo"));
     return 1;
 }
 

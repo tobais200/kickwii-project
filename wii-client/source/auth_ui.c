@@ -60,7 +60,7 @@ void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion
   wrap(282+OX,260,T("Conexión directa a Twitch. Permisos: chat y lectura de Seguidos."),300,C_DIM);
 #else
   wrap(282+OX,150,T("Escaneá el QR o abrí el link de abajo en el navegador del teléfono o la PC. Iniciá sesión en Kick, aprobá y volvé a la Wii."),300,C_TEXT);
-  wrap(282+OX,244,T("Para los VODs solo para suscriptores, usá además Vincular cuenta."),300,C_DIM);
+  wrap(282+OX,244,T("Opcional: Cuenta TV (puntos) suma los puntos del canal, las recompensas diarias y los beneficios de tu cuenta."),300,C_DIM);
 #endif
   gfx_text_fit(&font_small,42+OX,310,auth_url(),C_DIM,556);
  }else if(out){gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("Sesión cerrada. Pulsá Nuevo QR para volver a iniciar sesión."),300,C_TEXT);
@@ -68,11 +68,11 @@ void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion
  gfx_rrect(34+OX,332,572,30,8,C_PANEL2,255);gfx_text_fit(&font_small,44+OX,340,auth_status(),C_TEXT,552);
  if(auth_configured()){
   hit[NB_NEW]=ui_button(42+OX,382,168,32,T("Nuevo QR"),IC_NEXT,BS_ACCENT,fc==NB_NEW);
-  hit[NB_OUT]=ui_button(220+OX,382,190,32,T("Cerrar sesión"),IC_STOP,BS_NORMAL,fc==NB_OUT);
+  hit[NB_OUT]=ui_button(220+OX,382,170,32,T("Cerrar sesión"),IC_STOP,BS_NORMAL,fc==NB_OUT);
  }
  if(auth_has_session())hit[NB_REN]=ui_button(42+OX,424,270,28,T("Renovar sesión"),IC_NEXT,BS_NORMAL,fc==NB_REN);
 #ifndef WII_TWITCH_AUTH
- hit[NB_TV]=ui_button(420+OX,382,178,32,tvlink_ready()?T("Cuenta de video"):T("Vincular cuenta"),IC_USER,BS_NORMAL,fc==NB_TV);
+ hit[NB_TV]=ui_button(400+OX,382,198,32,T("Cuenta TV (puntos)"),IC_USER,BS_NORMAL,fc==NB_TV);
 #endif
  hit[NB_BACK]=ui_button(436+OX,424,162,28,T("Volver"),IC_BACK,BS_NORMAL,fc==NB_BACK);
  for(int i=0;i<NB_N;i++)any|=hit[i];
@@ -89,7 +89,10 @@ void auth_screen(void){int out=0;nav_t nv={0,0,-9999,0};   /* tras Cerrar sesion
 ui_overlay_leave();}
 #ifndef WII_TWITCH_AUTH
 /* v1.7: vincular la cuenta como la app de TV de Kick (QR que se aprueba en la app del telefono).
- * Esa sesion se usa al pedir los VODs, asi se abren los que son solo para suscriptores. */
+ * Esa sesion se usa al pedir los VODs, asi se abren los que son solo para suscriptores.
+ * v1.8: es la opcion secundaria "Cuenta TV (puntos)"; el login web (QR de arriba) sigue siendo el predeterminado.
+ * Tambien trae el saldo de puntos del canal y las recompensas diarias (points.c). kick.com/tv/login no tiene pagina
+ * web (404 en el navegador): solo lo abre la app oficial de Kick del telefono. */
 void tvlink_screen(void){nav_t nv={0,0,-9999,0};
  if(tvlink_ready())tvlink_check_async();   /* en segundo plano: B y la cruceta responden aunque Kick no conteste */
  else if(!tvlink_url()[0])tvlink_begin();
@@ -98,13 +101,13 @@ void tvlink_screen(void){nav_t nv={0,0,-9999,0};
   if(r==2)tvlink_begin();   /* la cuenta guardada ya no valia: se pide un codigo nuevo, como antes */
   static const int ids[2]={0,1};   /* 0 = Nuevo codigo / Desvincular, 1 = Volver */
   int fc=nav_step(&nv,d,ids,2);
-  gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Vincular cuenta de Kick"));
+  gfx_clear(C_BG);ui_panel(20+OX,20,600,440,T("Cuenta TV (puntos y beneficios)"));
   if(tvlink_ready()){
    gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);gfx_text_c(&font_small,150+OX,240,T("Cuenta vinculada"),C_DIM);gfx_text_fit(&font_title,282+OX,104,tvlink_name()[0]?tvlink_name():"Kick",C_ACCENT,310);
-   wrap(282+OX,150,T("Los VODs se piden con tu cuenta: la app usa los beneficios de tu cuenta, como los VODs solo para suscriptores de los canales a los que estás suscrito."),300,C_TEXT);
+   wrap(282+OX,150,T("Con esta cuenta la app usa los beneficios de tu cuenta, como los VODs solo para suscriptores, y en los directos muestra tus puntos del canal y las recompensas diarias."),300,C_TEXT);
   }else if(tvlink_url()[0]){
    qr_draw(tvlink_url());gfx_text_fit(&font_title,282+OX,104,tvlink_code(),C_ACCENT,310);
-   wrap(282+OX,150,T("Escaneá el QR con la cámara del teléfono o con la app de Kick (con sesión iniciada). No lo abras en un navegador. Confirmá el código y aprobalo."),300,C_TEXT);
+   wrap(282+OX,150,T("Abrí el QR con la app oficial de Kick del teléfono (con sesión iniciada). En un navegador no funciona: da error 404. Confirmá el código y aprobalo."),300,C_TEXT);
    wrap(282+OX,260,T("Es el mismo método que usa la app oficial de Kick para TV. No se escribe ninguna contraseña en la Wii."),300,C_DIM);
   }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("El código venció. Pulsá Nuevo código para probar otra vez."),300,C_TEXT);}
   gfx_rrect(34+OX,332,572,30,8,C_PANEL2,255);gfx_text_fit(&font_small,44+OX,340,tvlink_status(),C_TEXT,552);

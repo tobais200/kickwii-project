@@ -28,7 +28,11 @@
 #include "mem2.h"
 #include "tvlink.h"
 #include "social.h"
-static int chat_write_pressed,watch_social_pressed;
+#include "points.h"
+static int chat_write_pressed,watch_social_pressed,pts_force;
+static int pts_bx,pts_by,pts_bw,pts_bh;   /* v1.8: boton "Reclamar recompensa" (ultimo cuadro dibujado; 0 = no se ve) */
+static int info_card_r;                    /* v1.8: borde derecho de la tarjeta del canal (pantalla completa) */
+static int pts_btn_hit(int x,int y){return pts_bw>0&&x>=pts_bx&&x<pts_bx+pts_bw&&y>=pts_by&&y<pts_by+pts_bh;}
 #include "catalog.h"
 
 /* ---------------------------------------------------------------- layout (640/854x480) */
@@ -373,6 +377,7 @@ static void start_watch(void) {
     watch_chat_started = watch_details;
     if (watch_chat_started) chat_start(&pinfo);
     watching_clip = 0; watching_vod = 0;
+    points_set_channel(pinfo.slug);   /* v1.8: puntos del canal y recompensas diarias (solo con Cuenta TV; hilo propio, primer pedido a los ~4 s) */
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
@@ -380,7 +385,7 @@ static void start_watch(void) {
     dlog("ver canal %s (%s)", pinfo.slug, k_server[0] ? "servidor LAN" : "directo");
 }
 
-static void stop_watch(void) { chat_stop();tp_stop(); playing = 0; thumbs_pause(0); kc_pause(0); }
+static void stop_watch(void) { points_stop(); chat_stop();tp_stop(); playing = 0; thumbs_pause(0); kc_pause(0); }
 
 /* ---------------------------------------------------------------- clips del canal (v1.2, solo lectura) */
 static kcliplist_t clips;
@@ -467,7 +472,7 @@ static void start_clip(int i) {
     snprintf(pinfo.title, sizeof(pinfo.title), "%s", c->title);
     snprintf(pinfo.thumb, sizeof(pinfo.thumb), "%s", c->thumb);
     pinfo.viewers = c->views;
-    chat_stop();
+    chat_stop(); points_stop();
     thumbs_pause(1);
     tp_play_clip(pl, c->duration);
     free(pl);
@@ -517,7 +522,7 @@ static void start_vod(int i) {
     snprintf(pinfo.title, sizeof(pinfo.title), "%s", v->title);
     snprintf(pinfo.thumb, sizeof(pinfo.thumb), "%s", v->thumb);
     pinfo.viewers = v->views;
-    chat_stop();
+    chat_stop(); points_stop();
     thumbs_pause(1);
     if (playing) tp_stop();
     tp_play_vod(url, v->duration);
@@ -2064,6 +2069,7 @@ static void draw_info_card(void) {
     if (w > maxw * 70 / 100) w = maxw * 70 / 100;
     if (w < 240) w = 240;
     int h = 80;
+    info_card_r = x + w;   /* v1.8: los puntos de la pantalla completa no la pisan */
     gfx_rrect(x, y, w, h, 12, 0x000000, 200);
     gfx_video_mask_rect(x, y, w, h);
     avatar(c, c->avatar, x + 8, y + 6, 54, tp_state() == TP_PLAYING);
@@ -2293,7 +2299,7 @@ static int poll_handle(u32 *d, const char *slug) {
     if (*d & WPAD_BUTTON_UP) { if (poll_sel > 0) poll_sel--; *d &= ~WPAD_BUTTON_UP; }
     if (*d & WPAD_BUTTON_DOWN) { if (poll_sel < p.n - 1) poll_sel++; *d &= ~WPAD_BUTTON_DOWN; }
     /* interfaz nueva: con el puntero, A vota solo sobre la columna del chat (si no, es un clic en la banda) */
-    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - BAND_H))) {
+    if ((*d & WPAD_BUTTON_A) && (!in_ptr.valid || (in_ptr.x >= CHAT_X && in_ptr.y < SCR_H - BAND_H && !pts_btn_hit(in_ptr.x, in_ptr.y)))) {   /* v1.8: A sobre el boton de la recompensa no vota */
         char opt[64];
         snprintf(opt, sizeof(opt), "%s", p.choice[poll_sel]);
         *d &= ~WPAD_BUTTON_A;
@@ -2358,6 +2364,59 @@ static int draw_poll_overlay(void) {
     gfx_rect(CHAT_X, y0 + h + hint_h - 2, CHAT_W, 1, C_LINE);
     return y0 + h + hint_h;
 }
+/* v1.8: puntos del canal (Cuenta TV). Pastilla con el saldo y boton "Reclamar recompensa" (puntero o A sin puntero; nunca solo). */
+static void pts_icon(int cx, int cy, int r, u32 bg) {
+    gfx_circle(cx, cy, r, C_ACCENT, 255);
+    gfx_circle(cx, cy, r - 2, bg, 255);
+    gfx_circle(cx, cy, r / 3 > 1 ? r / 3 : 1, C_ACCENT, 255);
+}
+static void pts_text(char *v, int sz) { long b = points_balance(); fmt_k(b > 2000000000L ? 2000000000 : (int)(b < 0 ? 0 : b), v, sz); }
+static int pts_pill_w(void) { char v[24]; pts_text(v, sizeof(v)); return gfx_text_w(&font_small, v) + 30; }
+static int pts_pill(int x, int y, int h, u32 bg) {   /* x = borde izquierdo; devuelve el ancho */
+    char v[24]; pts_text(v, sizeof(v));
+    int w = gfx_text_w(&font_small, v) + 30;
+    u32 pb = gfx_mix(bg, 0xFFFFFF, 30);
+    gfx_rrect(x, y, w, h, h / 2, pb, 255);
+    pts_icon(x + 12, y + h / 2, 6, pb);
+    gfx_text(&font_small, x + 23, y + (h - font_small.line_h) / 2, v, C_TEXT);
+    return w;
+}
+static int pts_show_claim(void) { return points_claimable() || points_claiming(); }
+static const char *pts_claim_label(void) { return points_claiming() ? T("Reclamando...") : T("Reclamar recompensa"); }
+static int pts_glyph_w(void) { return 18 + 6; }
+static int pts_claim_w(void) { return gfx_text_w(&font_small, pts_claim_label()) + 30 + (in_ptr.valid ? 0 : pts_glyph_w()); }
+static void pts_claim_btn(int x, int y, int w, int h) {
+    int busy = points_claiming(), hov = !busy && ui_hover(x, y, w, h);
+    const char *l = pts_claim_label();
+    int glyph = !in_ptr.valid && !busy, tw = gfx_text_w(&font_small, l), cw = tw + 18 + (glyph ? pts_glyph_w() : 0);
+    int cx = x + (w - cw) / 2; if (cx < x + 6) cx = x + 6;
+    u32 bg = busy ? 0x3A3A40 : (hov ? C_ACCENT2 : C_ACCENT), fg = busy ? C_DIM : C_DARK;
+    gfx_rrect(x, y, w, h, h / 2 > 8 ? 8 : h / 2, bg, 255);
+    if (glyph) {   /* sin puntero: A reclama */
+        gfx_circle(cx + 9, y + h / 2, 9, C_DARK, 255);
+        text_bold(&font_small, cx + 9 - gfx_text_w(&font_small, "A") / 2, y + (h - font_small.line_h) / 2, "A", C_ACCENT);
+        cx += pts_glyph_w();
+    }
+    pts_icon(cx + 6, y + h / 2, 6, bg);
+    gfx_text_fit(&font_small, cx + 18, y + (h - font_small.line_h) / 2, l, fg, x + w - cx - 22);
+    gfx_text_fit(&font_small, cx + 19, y + (h - font_small.line_h) / 2, l, fg, x + w - cx - 23);
+    if (ui_click(x, y, w, h) && !busy) points_claim();   /* ocupado: el clic igual se consume (si no, alternaba la barra) */
+    pts_bx = x; pts_by = y; pts_bw = w; pts_bh = h;
+}
+/* pantalla completa (con la barra a la vista): arriba a la derecha, solo si entra sin pisar la tarjeta del canal */
+static void draw_points_fs(void) {
+    if (watching_media()) return;
+    int vis = points_visible(), cl = pts_show_claim();
+    if (!vis && !cl) return;
+    int xr = SCR_W - 10, y = 8, h = 24, pw = vis ? pts_pill_w() : 0, cw = cl ? pts_claim_w() : 0, left = info_card_r + 12;
+    if (vis && xr - pw >= left) { pts_pill(xr - pw, y, h, 0x000000); gfx_video_mask_rect(xr - pw, y, pw, h); }
+    else pw = 0;
+    if (cl) {
+        int bx = pw ? xr - pw - 8 - cw : xr - cw, by = y;
+        if (bx < left) { bx = xr - cw; by = y + h + 6; }   /* no entra en la fila: debajo del saldo */
+        if (bx >= left) { pts_claim_btn(bx, by, cw, h); gfx_video_mask_rect(bx, by, cw, h); }
+    }
+}
 static void draw_chat_panel(void) {
     static tchat_t msgs[24];
     int n = chat_get(msgs, 24), i, k;
@@ -2376,8 +2435,15 @@ static void draw_chat_panel(void) {
     }
     gfx_video_mask_rect(CHAT_X, 0, CHAT_W, SCR_H);
     text_bold(&font_title, SCR_W - 12 - gfx_text_w(&font_title, "KickWii") - 1, 6, "KickWii", C_ACCENT);
+    if (!watching_vod && points_visible() && CHAT_X + 12 + pts_pill_w() + 10 < SCR_W - 12 - gfx_text_w(&font_title, "KickWii"))
+        pts_pill(CHAT_X + 12, 8, 24, 0x000000);   /* v1.8: saldo de puntos del canal, a la izquierda del logo */
     int lim = watching_vod ? 0 : draw_poll_overlay();   /* v1.6: en un VOD no hay encuesta en vivo (la del directo ya cerrado) */
     if (lim < 40) lim = 40;
+    pts_bw = 0;
+    if (!watching_vod && pts_show_claim()) {   /* v1.8: recompensa diaria lista: boton manual debajo de la encuesta */
+        pts_claim_btn(CHAT_X + 8, lim + 2, CHAT_W - 16, 26);
+        lim += 32;
+    }
     { int real = 0; for (i = 0; i < n; i++) if (!msgs[i].sys) real++;
       if (!real || !chat_connected()) {
         const char *st = chat_status()[0] ? chat_status() : T("Esperando mensajes...");
@@ -2524,7 +2590,8 @@ static int watch_frame(int input, int pmoved) {
                 else draw_wait_pill(chatm); }   /* interfaz nueva: indicador bien visible aunque no haya miniatura */
             else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
-        if (osd) { if (chatm) draw_info_strip(); else draw_info_card(); }
+        if (!chatm) pts_bw = 0;   /* v1.8: el boton de la columna del chat ya no esta */
+        if (osd) { if (chatm) draw_info_strip(); else { draw_info_card(); draw_points_fs(); } }
         if (chatm) { draw_chat_panel(); last_chat_gen = g; }
         if (osd) draw_band();
         if (wait) draw_wait_pill(chatm);
@@ -3205,6 +3272,23 @@ int main(int argc, char **argv) {
 #ifdef POLL_DEMO
             { static int lastdet=-1; if (d || watch_details!=lastdet) { dlog("DBG d=%08x plus_go=%d media=%d det=%d clip=%d vis=%d", (unsigned)d, plus_go, watching_media(), watch_details, watching_clip, osd_vis); dlog_flush(1); } lastdet=watch_details; }
 #endif
+            /* v1.8: puntos del canal y recompensas diarias, solo en directos con la Cuenta TV vinculada (nunca VOD/clip
+               ni con solo el login web). El hilo trae saldo y desafios; la recompensa solo se reclama a mano: boton con el
+               puntero o A sin puntero (con la columna del chat o la barra a la vista). Va antes que la encuesta: mientras se
+               ve el boton, A (sin puntero) reclama y, con un reclamo en vuelo, A se consume (no abre el QR ni alterna la barra). */
+            {
+                points_tick(!watching_media() && tvlink_ready());
+                const char *pt = points_take_toast();
+                if (pt) { ui_toast(pt); osd_t = gettime(); pts_force = 1; }
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid && !watching_media() && pts_show_claim() &&
+                    ((watch_details && chat_col_ok()) || osd_vis)) {
+                    if (points_claimable()) points_claim();
+                    d &= ~WPAD_BUTTON_A; osd_t = gettime(); pts_force = 1;
+                }
+                static int pts_was = -1;
+                int pts_now = (points_visible() ? 1 : 0) | (points_claimable() ? 2 : 0) | (points_claiming() ? 4 : 0) | (in_ptr.valid ? 8 : 0) | (int)((points_balance() & 0xFFFFF) << 4);
+                if (pts_now != pts_was) { pts_was = pts_now; pts_force = 1; fs_osd_was = -1; }
+            }
             /* La encuesta/QR solo si la columna del chat llevaba visible >=500 ms. */
             if (layout_grace && ticks_to_millisecs(gettime() - layout_grace) < 500)
                 d &= ~WPAD_BUTTON_A;
@@ -3233,8 +3317,9 @@ int main(int argc, char **argv) {
 #ifdef OLD_PTR   /* SOLO medicion "antes": el puntero repinta todo como en la 1.5 */
             int wrote = watch_frame(d != 0 || wmoved || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A), 0);
 #else
-            int wrote = watch_frame(d != 0 || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A), wmoved);
+            int wrote = watch_frame(d != 0 || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A) || pts_force, wmoved);
 #endif
+            pts_force = 0;
             guard_where("watch: acciones");
             if(watching_media()){watch_social_pressed=0;chat_write_pressed=0;}
             {   /* interfaz nueva: controles de la banda (puntero) y atajos nuevos: Arriba pausa/reanuda,
@@ -3583,6 +3668,7 @@ int main(int argc, char **argv) {
      * con "Saliendo..." en pantalla y antes de cerrar hilos, red y tarjetas; antes dependia solo de la escritura final de abajo,
      * que en Dolphin se pierde. Es un append chico (unos cientos de bytes): no alarga la salida de forma medible. */
     dlog_flush(1);
+    points_stop();                           /* v1.8: corta el pedido de puntos en curso (no espera) */
     guard_kill_socks(LWP_THREAD_NULL);
     tp_shutdown_begin();
     int left = thumbs_shutdown();            EXSTEP("imagenes");
