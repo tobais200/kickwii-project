@@ -58,8 +58,8 @@ void auth_screen(void){nav_t nv={0,0,-9999,0};thumbs_pause(1);ui_set_backdrop(NU
   wrap(282+OX,150,T("Escaneá el QR, iniciá sesión en Twitch y autorizá TwitchWii. También podés abrir twitch.tv/activate y escribir este código."),300,C_TEXT);
   wrap(282+OX,260,T("Conexión directa a Twitch. Permisos: chat y lectura de Seguidos."),300,C_DIM);
 #else
-  wrap(282+OX,150,T("Escaneá, iniciá sesión en Kick y aprobá. Al finalizar volvé a la Wii: no copies URLs ni códigos."),300,C_TEXT);
-  wrap(282+OX,260,T("El relay del desarrollador solo gestiona OAuth. El chat va directo a Kick."),300,C_DIM);
+  wrap(282+OX,150,T("Escaneá el QR o abrí el link de abajo en el navegador del teléfono o la PC. Iniciá sesión en Kick, aprobá y volvé a la Wii."),300,C_TEXT);
+  wrap(282+OX,244,T("Para los VODs solo para suscriptores, usá además Vincular cuenta."),300,C_DIM);
 #endif
   gfx_text_fit(&font_small,42+OX,310,auth_url(),C_DIM,556);
  }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("No se obtuvo un QR. Revisá Internet y pulsá Nuevo QR. Si sigue fallando, contactá al desarrollador."),300,C_TEXT);}
@@ -101,7 +101,7 @@ void tvlink_screen(void){nav_t nv={0,0,-9999,0};
    wrap(282+OX,150,T("Los VODs se piden con tu cuenta: la app usa los beneficios de tu cuenta, como los VODs solo para suscriptores de los canales a los que estás suscrito."),300,C_TEXT);
   }else if(tvlink_url()[0]){
    qr_draw(tvlink_url());gfx_text_fit(&font_title,282+OX,104,tvlink_code(),C_ACCENT,310);
-   wrap(282+OX,150,T("Escaneá el QR con la cámara del teléfono: se abre la app de Kick (no el navegador de la PC). Confirmá que el código coincide y aprobalo."),300,C_TEXT);
+   wrap(282+OX,150,T("Escaneá el QR con la cámara del teléfono o con la app de Kick (con sesión iniciada). No lo abras en un navegador. Confirmá el código y aprobalo."),300,C_TEXT);
    wrap(282+OX,260,T("Es el mismo método que usa la app oficial de Kick para TV. No se escribe ninguna contraseña en la Wii."),300,C_DIM);
   }else{gfx_icon(IC_USER,150+OX,180,64,C_ACCENT);wrap(282+OX,145,T("El código venció. Pulsá Nuevo código para probar otra vez."),300,C_TEXT);}
   (void)r;
