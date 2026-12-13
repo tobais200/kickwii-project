@@ -38,10 +38,12 @@
  *     Ahora reanuda con 2 s y arranca con 1,5 s.
  *   - en vivo se arrancaba 3 segmentos (~6 s) detras del borde: solo 3-4 s de colchon real para la Wi-Fi de la Wii.
  *     Con segmentos cortos (td <= 4 s, Kick usa 2 s) ahora arranca 5 segmentos detras (~10 s).
- *   - prioridades: la red (50) y el demux/audio (54) estaban por DEBAJO del decodificador de video (56) y del hilo de
+ *   - (primer intento, revertido tras la prueba A/B) prioridades: la red (50) y el demux/audio (54) estaban por DEBAJO del decodificador de video (56) y del hilo de
  *     puntos del canal (60, un apreton TLS completo cada 50 s). En la Wii real el H.264 se come casi toda la CPU, asi
  *     que la descarga TLS y el audio se quedaban con migas: el segmento llegaba tarde y el audio se cortaba.
- *     Ahora red 59 > demux/audio 58 > video 56 (el principal, 64, sigue por encima de todos); puntos bajo a 55.
+ *     Se probo red 59 > demux/audio 58 > video 56 y dejaba al H.264 sin turno al arrancar: queda red 50 / demux 54 /
+ *     video 56 y el hilo de puntos baja de 60 a 55 (debajo del video, ya no le gana a nadie del reproductor).
+ *   - voice_cb respeta el colchon de reanudacion (antes reanudaba con 1 bloque); el vigilante cuenta desde que arranca.
  *   - listas de segmentos (seg_dur/seg_uri/seg_map, 256 KB) movidas de la .bss de MEM1 a MEM2.
  */
 #define _GNU_SOURCE
@@ -203,15 +205,18 @@ static int vq_count(void) { return (vq_w - vq_r + VQ_MAX) % VQ_MAX; }
  * segmento y el demux/audio frenaban la interfaz y el decodificador durante decenas o cientos de ms (tironeo cada
  * ~2-4 s). Ahora el principal (dibujo + presentar cuadros) manda, despues el decodificador de video, despues demux/audio
  * y por ultimo la red. En la medicion en Dolphin: cuadros con tiron 61 -> 1 y cuadros tarde 33 -> 0 en 260 s. */
-/* v1.8.1 (pausas en la Wii real): con la red y el demux/audio por debajo del decodificador, cuando el H.264 ocupa toda
+/* (historial, primer intento de v1.8.1, revertido) con la red y el demux/audio por debajo del decodificador, cuando el H.264 ocupa toda
  * la CPU (360p en la Wii real) la descarga TLS y la decodificacion AAC se quedaban sin turno: el segmento llegaba tarde,
  * el anillo de audio se vaciaba y el video se congelaba ("se pausa a cada rato"). La red casi siempre esta dormida en
  * recv() (unos ms de CPU por segmento) y el audio es el reloj maestro (no se puede descartar; el video si, con su
  * descarte adaptativo), asi que ahora van por encima del video. Todos siguen por debajo del principal (64), asi que no
  * vuelve el problema de v1.6 (red 72 / demux 70 por encima de la interfaz). */
+/* v1.8.1 (prueba A/B de Wiibot Tester): red 59 / demux 58 por encima del video dejaban al H.264 sin turno al arrancar
+ * (decod 0 con 150-240 paquetes en cola -> reinicios "video congelado"). Se vuelve a red 50 / demux 54 / video 56; lo que
+ * le quitaba la CPU al reproductor era el hilo de puntos (60), que ahora esta en 55, debajo del video. */
 #ifndef PRIO_NET
-#define PRIO_NET 59
-#define PRIO_DMX 58
+#define PRIO_NET 50
+#define PRIO_DMX 54
 #define PRIO_VID 56
 #endif
 #define PIC_MAXW 640
@@ -223,12 +228,28 @@ static int cur_pic = -1;
 static double anchor_pts = 0; static u64 anchor_t = 0; static int anchor_ok = 0;
 
 /* ================================================================== DSP */
+static int full_blocks(void);
+/* v1.8.1: colchon para reanudar tras quedarse sin audio. Nunca mas que lo que entra en el anillo (con el anillo chico de
+   64 bloques del heap tambien se puede alcanzar) y sin esperar nada si ya no llegan datos (fin, parada). */
+static int rebuf_target(void) {
+    int t = REBUF_BLK;
+    if (t > NBLK - 4) t = NBLK - 4;
+    if (t < 1) t = 1;
+    return t;
+}
+static int rebuf_ready(void) {
+    if (net_eof || abort_req) return 1;
+    return full_blocks() >= rebuf_target();
+}
 static void voice_cb(s32 v) {
     int k = play_next;
     (void)v;
     if (!voice_on) return;
     if (blk_state[k] == B_FULL) {
+        /* asndlib llama a esto en cada interrupcion del DMA: sin esta espera se reanudaba con 1 bloque (43 ms) */
+        if (starved && !rebuf_ready()) return;
         if (ASND_AddVoice(0, blk[k], BLKBYTES) == SND_OK) {
+            if (starved) st_rebuf++;
             int prev = (k + NBLK - 1) % NBLK, done = (k + NBLK - 2) % NBLK;
             blk_state[k] = B_QUEUED;
             if (blk_state[done] == B_QUEUED) blk_state[done] = B_FREE;
@@ -304,6 +325,12 @@ void tp_init(void) {
     av_log_set_level(AV_LOG_QUIET);
 }
 
+/* v1.8.1: al pasar a reproduciendo, el vigilante cuenta desde aca (un arranque lento no es "video congelado") */
+static void go_playing(void) {
+    if (pstate != TP_PLAYING) { u64 n = gettime(); last_show_t = n; last_clk_move = n; }
+    pstate = TP_PLAYING;
+}
+
 /* bloquea mientras el anillo esta lleno */
 static void push_pcm(const short *p, int frames, double pts) {
     while (frames > 0 && !abort_req) {
@@ -324,16 +351,21 @@ static void push_pcm(const short *p, int frames, double pts) {
             wr_blk = (wr_blk + 1) % NBLK;
             wr_fill = 0;
             int fb = full_blocks();
-            if (!voice_on && !paused && fb >= START_BLK) { voice_start(); pstate = TP_PLAYING; }
-            else if (voice_on && starved && fb >= REBUF_BLK) {
-                /* el DSP se quedo sin audio: reanudar con colchon (v1.8.1: 2 s; con 0,34 s el bache siguiente lo volvia a cortar) */
-                int i2;
-                st_rebuf++;
-                ASND_StopVoice(0);
-                for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
-                while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
-                voice_start();
-                pstate = TP_PLAYING;
+            if (!voice_on && !paused && fb >= START_BLK) { voice_start(); go_playing(); }
+            else if (voice_on && starved && fb >= rebuf_target()) {
+                /* el DSP se quedo sin audio y asndlib ya no llama a voice_cb: reanudar con colchon (v1.8.1: 2 s; con
+                   0,34 s el bache siguiente lo volvia a cortar). Con las interrupciones cortadas para no pisarse con voice_cb. */
+                u32 lvl = IRQ_Disable();
+                if (voice_on && starved) {
+                    int i2;
+                    st_rebuf++;
+                    ASND_StopVoice(0);
+                    for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
+                    while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
+                    voice_start();
+                }
+                IRQ_Restore(lvl);
+                go_playing();
             }
         }
     }
@@ -997,9 +1029,9 @@ static void *dmx_thread_body(void *arg) {
             } else if (pk->stream_index == vi) {
                 vq_push(pk);
             } else if (ai < 0 && vi >= 0 && ticks_to_millisecs(gettime() - t_start) > 4000 && pstate == TP_BUFFERING) {
-                pstate = TP_PLAYING;   /* sin audio */
+                go_playing();   /* sin audio */
             }
-            if (!has_audio && has_video && pstate == TP_BUFFERING && ticks_to_millisecs(gettime() - t_start) > 4000) pstate = TP_PLAYING;
+            if (!has_audio && has_video && pstate == TP_BUFFERING && ticks_to_millisecs(gettime() - t_start) > 4000) go_playing();
             av_packet_unref(pk);
         }
         avformat_close_input(&fc);
@@ -1367,7 +1399,7 @@ static int start_threads(void) {
     net_done = dmx_done = vid_done = 0;
     if (LWP_CreateThread(&th_net, net_thread, NULL, NULL, 128 * 1024, PRIO_NET) < 0) { th_net = LWP_THREAD_NULL; net_done = dmx_done = vid_done = 1; return 0; }
     if (LWP_CreateThread(&th_dmx, dmx_thread, NULL, NULL, 256 * 1024, PRIO_DMX) < 0) { th_dmx = LWP_THREAD_NULL; dmx_done = vid_done = 1; abort_req = 1; return 0; }
-    /* v1.8.1: red 59 > demux/audio 58 > video 56 > puntos 55 > chat 48 > avisos 40 > miniaturas 30; principal 64 */
+    /* v1.8.1: principal 64 > video 56 > puntos 55 > demux/audio 54 > red 50 > chat 48 > avisos 40 > miniaturas 30 */
     if (LWP_CreateThread(&th_vid, vid_thread, NULL, NULL, 256 * 1024, PRIO_VID) < 0) { th_vid = LWP_THREAD_NULL; vid_done = 1; abort_req = 1; return 0; }
     return 1;
 }
