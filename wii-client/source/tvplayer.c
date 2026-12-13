@@ -30,6 +30,19 @@
  *     de Kick (master=1): asi fallback_url (160p) existe y la bajada automatica funciona.
  *   - filtro de desbloqueo H.264 apagado (skip_loop_filter) tambien en 360p/270p.
  *   - tras bajar a 160p por red/CPU se queda en 160p aunque se renueve la lista (lowq).
+ *
+ * v1.8.1 (pausas a cada rato en la Wii real):
+ *   - el anillo de audio era de 64 bloques (2,7 s) y estaba casi siempre lleno: era el tope de todo lo que se tenia
+ *     por delante (el demux se frena cuando el anillo se llena). Ahora 192 bloques (8,2 s) en MEM2.
+ *   - tras quedarse sin audio se reanudaba con solo 8 bloques (0,34 s): el primer bache siguiente lo volvia a cortar.
+ *     Ahora reanuda con 2 s y arranca con 1,5 s.
+ *   - en vivo se arrancaba 3 segmentos (~6 s) detras del borde: solo 3-4 s de colchon real para la Wi-Fi de la Wii.
+ *     Con segmentos cortos (td <= 4 s, Kick usa 2 s) ahora arranca 5 segmentos detras (~10 s).
+ *   - prioridades: la red (50) y el demux/audio (54) estaban por DEBAJO del decodificador de video (56) y del hilo de
+ *     puntos del canal (60, un apreton TLS completo cada 50 s). En la Wii real el H.264 se come casi toda la CPU, asi
+ *     que la descarga TLS y el audio se quedaban con migas: el segmento llegaba tarde y el audio se cortaba.
+ *     Ahora red 59 > demux/audio 58 > video 56 (el principal, 64, sigue por encima de todos); puntos bajo a 55.
+ *   - listas de segmentos (seg_dur/seg_uri/seg_map, 256 KB) movidas de la .bss de MEM1 a MEM2.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -54,24 +67,29 @@
 #include "tv.h"
 #include "guard.h"
 #include "dlog.h"
+#include "mem2.h"
 
 /* ------------------------------------------------------------------ audio */
-#define NBLK      64
+#define NBLK_MAX  192                     /* v1.8.1: 8,2 s (antes 64 = 2,7 s), los bloques van en MEM2 */
+#define NBLK_MIN  64                      /* sin MEM2: como antes, desde el heap */
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
-#define START_BLK 20                      /* ~0.85 s antes de empezar */
+#define START_BLK 36                      /* ~1,5 s antes de empezar (antes 20 = 0,85 s) */
+#define REBUF_BLK 47                      /* ~2 s antes de reanudar tras quedarse sin audio (antes 8 = 0,34 s) */
 enum { B_FREE = 0, B_FULL, B_QUEUED };
-static short *blk[NBLK];
-static double blk_pts[NBLK];
-static volatile int blk_state[NBLK];
-static volatile int play_next = 0, voice_on = 0, starved = 0, st_starve = 0;
+static int NBLK = NBLK_MIN;               /* bloques en uso (NBLK_MAX si hubo MEM2) */
+static int ring_mem2 = 0;
+static short *blk[NBLK_MAX];
+static double blk_pts[NBLK_MAX];
+static volatile int blk_state[NBLK_MAX];
+static volatile int play_next = 0, voice_on = 0, starved = 0, st_starve = 0, st_rebuf = 0;
 static int wr_blk = 0, wr_fill = 0;
 static volatile double clk_pts = 0;
 static volatile u64 clk_t0 = 0;
 static volatile int clk_valid = 0;
 static int volume = 220;
 static volatile float alevel = 0;
-static volatile int blk_peak[NBLK];
+static volatile int blk_peak[NBLK_MAX];
 
 /* ------------------------------------------------------------------ estado */
 static volatile int pstate = TP_IDLE, abort_req = 0, net_eof = 0;
@@ -106,7 +124,7 @@ static volatile double seek_target = -1, seek_disp = -1, seek_base = 0, skip_rel
 static volatile double pts_first = 0; static volatile int pts_first_ok = 0;
 static volatile double vod_total = 0;
 #define KSEG_MAX 16384   /* VODs largos de Kick: 8 h = ~3000 segmentos de 10 s (antes se cortaba en 2048) */
-static double seg_dur[KSEG_MAX];
+static double seg_dur[KSEG_MAX] KW_MEM2_BSS("tp_segdur");   /* v1.8.1: 128 KB fuera de MEM1 */
 int tp_is_vod(void) { return vod_mode; }
 static int lim_h = 0;                 /* 0 = sin limite (comportamiento TV Gratis) */
 static char refresh_api[200] = "";
@@ -168,7 +186,7 @@ static void sq_clear(void) {
 }
 
 /* ------------------------------------------------------------------ cola de paquetes de video */
-#define VQ_MAX 360
+#define VQ_MAX 720   /* v1.8.1: con 8 s de audio por delante el demux adelanta ~8 s de video (60 fps = ~490 paquetes) */
 static AVPacket *vq[VQ_MAX];
 static volatile int vq_r = 0, vq_w = 0, vq_bytes = 0;
 static int vq_needkey = 0;
@@ -185,9 +203,15 @@ static int vq_count(void) { return (vq_w - vq_r + VQ_MAX) % VQ_MAX; }
  * segmento y el demux/audio frenaban la interfaz y el decodificador durante decenas o cientos de ms (tironeo cada
  * ~2-4 s). Ahora el principal (dibujo + presentar cuadros) manda, despues el decodificador de video, despues demux/audio
  * y por ultimo la red. En la medicion en Dolphin: cuadros con tiron 61 -> 1 y cuadros tarde 33 -> 0 en 260 s. */
+/* v1.8.1 (pausas en la Wii real): con la red y el demux/audio por debajo del decodificador, cuando el H.264 ocupa toda
+ * la CPU (360p en la Wii real) la descarga TLS y la decodificacion AAC se quedaban sin turno: el segmento llegaba tarde,
+ * el anillo de audio se vaciaba y el video se congelaba ("se pausa a cada rato"). La red casi siempre esta dormida en
+ * recv() (unos ms de CPU por segmento) y el audio es el reloj maestro (no se puede descartar; el video si, con su
+ * descarte adaptativo), asi que ahora van por encima del video. Todos siguen por debajo del principal (64), asi que no
+ * vuelve el problema de v1.6 (red 72 / demux 70 por encima de la interfaz). */
 #ifndef PRIO_NET
-#define PRIO_NET 50
-#define PRIO_DMX 54
+#define PRIO_NET 59
+#define PRIO_DMX 58
 #define PRIO_VID 56
 #endif
 #define PIC_MAXW 640
@@ -260,9 +284,16 @@ void tp_init(void) {
     ASND_Init();
     ASND_Pause(0);
     LWP_MutexInit(&mtx, false);
-    for (i = 0; i < NBLK; i++) {
-        blk[i] = memalign(32, BLKBYTES);
-        memset(blk[i], 0, BLKBYTES);
+    {   /* v1.8.1: anillo de audio grande en MEM2 (1,5 MB; nada de MEM1). Sin MEM2: 64 bloques del heap como antes. */
+        u8 *ring = kickwii_mem2_alloc(NBLK_MAX * BLKBYTES, 32);
+        if (ring) {
+            NBLK = NBLK_MAX;
+            for (i = 0; i < NBLK; i++) blk[i] = (short *)(ring + i * BLKBYTES);
+        } else {
+            NBLK = NBLK_MIN;
+            for (i = 0; i < NBLK; i++) { blk[i] = memalign(32, BLKBYTES); memset(blk[i], 0, BLKBYTES); }
+        }
+        ring_mem2 = ring != NULL;   /* el log todavia no esta abierto aca: se anota en tp_play() */
     }
     for (i = 0; i < NPIC; i++) {
         pics[i].y = memalign(32, PIC_MAXW * PIC_MAXH);
@@ -294,9 +325,10 @@ static void push_pcm(const short *p, int frames, double pts) {
             wr_fill = 0;
             int fb = full_blocks();
             if (!voice_on && !paused && fb >= START_BLK) { voice_start(); pstate = TP_PLAYING; }
-            else if (voice_on && starved && fb >= 8) {
-                /* el DSP se quedo sin audio: reanudar */
+            else if (voice_on && starved && fb >= REBUF_BLK) {
+                /* el DSP se quedo sin audio: reanudar con colchon (v1.8.1: 2 s; con 0,34 s el bache siguiente lo volvia a cortar) */
                 int i2;
+                st_rebuf++;
                 ASND_StopVoice(0);
                 for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
                 while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
@@ -658,7 +690,7 @@ static void *net_thread_body(void) {
         char *p = (char *)m.d, *l, *map_now = NULL;
         int td = 6, endlist = 0, nseg = 0, i;
         long long seq0 = 0;
-        static char *seg_uri[KSEG_MAX], *seg_map[KSEG_MAX];
+        static char *seg_uri[KSEG_MAX] KW_MEM2_BSS("tp_seguri"), *seg_map[KSEG_MAX] KW_MEM2_BSS("tp_segmap");   /* v1.8.1: MEM2 */
         double xinf = 0;
         while ((l = next_line(&p))) {
             if (!strncmp(l, "#EXTINF:", 8)) xinf = atof(l + 8);
@@ -715,7 +747,9 @@ static void *net_thread_body(void) {
             }
         }
         if (next_seq < 0 || next_seq < seq0 || next_seq > seq0 + nseg + 2) {
-            int back = td >= 8 ? 2 : 3;
+            /* v1.8.1: con segmentos cortos (Kick: 2 s) arrancar 5 detras del borde (~10 s de colchon; con 3 eran ~6 s,
+               o sea 3-4 s reales, poco para la Wi-Fi de la Wii) */
+            int back = td >= 8 ? 2 : (td <= 4 ? 5 : 3);
             next_seq = seq0 + (nseg > back ? nseg - back : 0);
         }
         int got = 0, need_master = 0;
@@ -1246,10 +1280,10 @@ static void wd_tick(void) {
     if (ticks_to_millisecs(now - wd_log_t) >= 10000) {
         char ml[160];
         wd_log_t = now; mem_line(ml, sizeof(ml));
-        dlog("estado %d %s | %s | %.1f fps mostrados %d decod %d desc %d | segs %d/%d fallos, ultimo %u ms seq %lld | colas seg %d (%d KB) vq %d (%d KB) audio %d blq%s | red %lld KB | renov %d baja %d reinicios %d | %s",
+        dlog("estado %d %s | %s | %.1f fps mostrados %d decod %d desc %d | segs %d/%d fallos, ultimo %u ms seq %lld | colas seg %d (%d KB) vq %d (%d KB) audio %d/%d blq%s reanud %d | red %lld KB | renov %d baja %d reinicios %d | %s",
              pstate, pstate == TP_ERROR ? perr : "", variant_info, fps_val, nshown, nframes, ndropped,
              n_seg_ok, n_seg_fail, (unsigned)last_seg_ms, cur_seq, sq_count, sq_bytes >> 10, vq_count(), vq_bytes >> 10,
-             full_blocks(), starved ? T(" SIN AUDIO") : "", net_bytes >> 10, n_refresh, n_downgrade, n_restart, ml);
+             full_blocks(), NBLK, starved ? T(" SIN AUDIO") : "", st_rebuf, net_bytes >> 10, n_refresh, n_downgrade, n_restart, ml);
         { static int said = 0; if (n_sock_kill != said) { said = n_sock_kill; dlog("sockets cortados por el vigilante: %d", n_sock_kill); } }
     }
     {   /* pedido HTTP sin recibir nada en 12 s, o que supera su timeout: socket colgado en IOS
@@ -1333,8 +1367,7 @@ static int start_threads(void) {
     net_done = dmx_done = vid_done = 0;
     if (LWP_CreateThread(&th_net, net_thread, NULL, NULL, 128 * 1024, PRIO_NET) < 0) { th_net = LWP_THREAD_NULL; net_done = dmx_done = vid_done = 1; return 0; }
     if (LWP_CreateThread(&th_dmx, dmx_thread, NULL, NULL, 256 * 1024, PRIO_DMX) < 0) { th_dmx = LWP_THREAD_NULL; dmx_done = vid_done = 1; abort_req = 1; return 0; }
-    /* 52 (antes 40): por encima del chat (48), los avisos (50) y las miniaturas (30),
-       por debajo del hilo principal (64), el demux (70) y la red (72) */
+    /* v1.8.1: red 59 > demux/audio 58 > video 56 > puntos 55 > chat 48 > avisos 40 > miniaturas 30; principal 64 */
     if (LWP_CreateThread(&th_vid, vid_thread, NULL, NULL, 256 * 1024, PRIO_VID) < 0) { th_vid = LWP_THREAD_NULL; vid_done = 1; abort_req = 1; return 0; }
     return 1;
 }
@@ -1416,7 +1449,8 @@ int tp_play(const char *url, int vmode) {
 #endif
     {
         char h[96]; dlog_host(purl, h, sizeof(h));
-        dlog("player: play %s (limite %dp, renovable %d, modo %d)", h, lim_h, refresh_api[0] != 0, vmode);
+        dlog("player: play %s (limite %dp, renovable %d, modo %d, audio %d blq = %.1f s en %s)", h, lim_h, refresh_api[0] != 0, vmode,
+             NBLK, NBLK * BLKFR / 48000.0, ring_mem2 ? "MEM2" : "heap");
         wait_pic = 1; wait_t = gettime();
     }
     pstate = TP_CONNECTING;

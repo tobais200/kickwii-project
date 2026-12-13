@@ -14,8 +14,9 @@
  * solo se borra cuando lo confirma tvlink.c), no hay avisos en pantalla salvo el resultado de un reclamo que pidio el
  * usuario, y el video no se entera.
  *
- * Hilo (misma arquitectura que TwitchWii v1.8): uno solo, prioridad 60 (por encima del decodificador, por debajo del
- * bucle principal), limite duro monotono de 10 s por pedido ademas del de curl, cancelable (cancel + guard_kill_socks
+ * Hilo (misma arquitectura que TwitchWii v1.8): uno solo, prioridad 55 (v1.8.1: antes 60, por encima de la red, el audio y
+ * el video; su apreton TLS cada 50 s dejaba sin CPU al reproductor y cortaba el directo en la Wii real; ahora usa el
+ * tiempo libre del decodificador de video, 56, y nunca le gana a la red 59 ni al audio 58; por debajo del bucle principal), limite duro monotono de 10 s por pedido ademas del de curl, cancelable (cancel + guard_kill_socks
  * del hilo) y la UI nunca lo espera. Pila de 128 KB pedida UNA sola vez a MEM2 (kickwii_mem2_alloc, como el lienzo y
  * las tablas) y reutilizada en cada pedido; si MEM2 no alcanza, LWP_CreateThread la pide a libogc como antes.
  * Ajustes, saldo, desafios y reclamo comparten esa pila, nunca dos pedidos a la vez. */
@@ -47,7 +48,7 @@
 #ifndef POINTS_WEB_URL
 #define POINTS_WEB_URL "https://web.kick.com"
 #endif
-#define PTS_PRIO 60
+#define PTS_PRIO 55   /* v1.8.1: debajo de red 59 / audio 58 / video 56 del reproductor */
 #ifndef PTS_REQ_MS
 #define PTS_REQ_MS 10000                 /* limite duro de cada pedido (igual que CURLOPT_TIMEOUT) */
 #endif

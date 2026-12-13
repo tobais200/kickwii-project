@@ -637,7 +637,7 @@ void emote_prewarm(void) {
 }
 void thumbs_boost(int on) {
     boosted = on ? 1 : 0;
-    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 58 : 30);
+    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 57 : 30);   /* v1.8.1: 57 (antes 58): sobre el video (56), bajo audio 58 / red 59 */
 }
 int thumbs_shutdown(void) {
     w_quit = 1;
