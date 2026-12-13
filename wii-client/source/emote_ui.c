@@ -75,6 +75,9 @@ static void anim_place(const kanim_t *a, int x, int y) {
 }
 /* Llamar con el chat visible y sin redibujado completo. Devuelve filas reescritas. */
 #define ANIM_PER_TICK 10
+int chat_anim_due(void) {
+    return nvis && ms_now() - anim_last_tick >= (anim_frozen ? 250u : nvis > ANIM_PER_TICK ? 120u : 80u);
+}
 int chat_anim_tick(void) {
     u32 t = ms_now();
     /* <= 12,5 cuadros/s; con muchos emotes visibles baja a ~8 cuadros/s y actualiza como

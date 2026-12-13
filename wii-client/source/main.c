@@ -2245,6 +2245,7 @@ static void draw_band(void) {
     /* barra: en clip/VOD se toca o arrastra para ir a ese punto */
     if (media && dur > 0) {
         int bx = 12, bwid = SCR_W - 24, hov = ui_hover(0, y + 21, SCR_W, 11);
+        ui_hrec_track();   /* v1.8.2: la burbuja con el tiempo sigue al puntero mientras esta sobre la barra */
         if (hov && (UI.down & WPAD_BUTTON_A) && !UI.consumed) { kseek_drag = 1; UI.consumed = 1; }
         if (kseek_drag) {
             if (in_ptr.valid) { kdrag_frac = (in_ptr.x - bx) / (double)bwid; if (kdrag_frac < 0) kdrag_frac = 0; if (kdrag_frac > 1) kdrag_frac = 1; }
@@ -2426,12 +2427,13 @@ static void draw_chat_panel(void) {
     {
         const kimg_t *im = thumb_get(pinfo.thumb);
         int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2;
+        int sx0, sy0, sx1, sy1; gfx_get_clip(&sx0, &sy0, &sx1, &sy1);   /* v1.8.2: se puede dibujar solo esta columna */
         gfx_clip(CHAT_X, 0, CHAT_W, bot);
         gfx_rect(CHAT_X, 0, CHAT_W, bot, 0x000000);
         if (im) gfx_blit_scaled(im->px, im->w, im->h, 0, vy, SCR_W, vh);
         gfx_rect_a(CHAT_X, 0, CHAT_W, bot, 0x000000, 200);
         gfx_hgrad_a(CHAT_X, 0, 18, bot, 0x000000, 120, 0);
-        gfx_noclip();
+        gfx_clip(sx0, sy0, sx1 - sx0, sy1 - sy0);
     }
     gfx_video_mask_rect(CHAT_X, 0, CHAT_W, SCR_H);
     text_bold(&font_title, SCR_W - 12 - gfx_text_w(&font_title, "KickWii") - 1, 6, "KickWii", C_ACCENT);
@@ -2536,50 +2538,164 @@ static void draw_wait_pill(int chatm) {
     ui_spinner(x + 30, y + h / 2, 13);
     text_bold(&font_bold, x + 54, y + (h - font_bold.line_h) / 2, st, C_TEXT);
 }
-/* v1.6: el puntero sobre el video ya no repinta toda la interfaz en cada movimiento (antes: tarjeta, chat, banda y
- * conversion completa del lienzo a YUYV a 60 por segundo, que le sacaba CPU al decodificador y bajaba los FPS).
- * Ahora el puntero es una capa aparte: se guarda lo que hay debajo (cptr_under), se dibuja la flecha en el lienzo y
- * solo se reconvierten los dos rectangulos chicos (el viejo y el nuevo) con gfx_ui_mark_rect + gfx_ui_commit_rows.
- * Vale mientras el puntero (viejo y nuevo) este sobre el video: no sobre la banda de botones (hover) ni la columna
- * del chat (emotes animados, encuesta); ahi se mantiene el repintado completo de antes. */
+/* v1.6: el puntero sobre el video ya no repinta toda la interfaz en cada movimiento: es una capa aparte (se guarda lo
+ * que hay debajo en cptr_under, se dibuja la flecha en el lienzo y solo se reconvierten los dos rectangulos chicos).
+ *
+ * v1.8.2 (cortes, tirones y bajones de FPS al mover el puntero sobre un directo o VOD):
+ *   - antes la capa aparte solo valia con el puntero sobre el video. Sobre la banda de controles, la columna del chat o
+ *     la tarjeta del canal, CADA movimiento repintaba toda la interfaz (lienzo entero, textos, esquinas redondeadas,
+ *     degradados) y la reconvertia entera a YUYV, hasta 60 veces por segundo, en el hilo principal (prioridad 64, por
+ *     encima del video 56, el demux/audio 54 y la red 50): el H.264 se quedaba sin CPU (bajones de FPS), el bucle
+ *     tardaba mas que un cuadro (tirones) y el audio y la red se vaciaban (cortes). Ahora el puntero se mueve solo en
+ *     toda la pantalla; mientras se dibuja se anotan las zonas de resalte (ui_hover) y solo si el puntero entra o sale
+ *     de una se repinta: la banda o el chat solos si el resalte vive ahi, todo solo si hay un globo que sale afuera.
+ *   - con los controles a la vista (y cada movimiento del puntero los mantiene) se repintaba TODO cada 250 ms. Ahora se
+ *     redibuja solo la banda, y solo si cambio algo de lo que muestra (tiempo, fps, estado, volumen...); la tarjeta del
+ *     canal solo si cambian sus datos; el chat solo su columna. Los avisos (toast) siguen repintando todo.
+ *   - el puntero se ponia encima del video DESPUES de VIDEO_WaitVSync, en el XFB que ya se estaba mostrando, con otra
+ *     limpieza de cache de todo el XFB: ahora va en el mismo gfx_composite, antes de mostrar (gfx_set_overlay).
+ *   - la flecha se dibuja desde un sprite cacheado (ui_draw_cursor_at), no rasterizando triangulos en cada cuadro.
+ *   - entrar/salir el IR de la pantalla y mantener A apretado ya no repintan todo (solo el puntero / los flancos). */
 #define CPTR_W 26
 #define CPTR_H 34
 static u32 cptr_under[CPTR_W * CPTR_H];
 static int cptr_ok = 0, cptr_x = 0, cptr_y = 0;
-static int cptr_zone_ok(int x, int y, int chatm) {
-    if (y < 0 || x < 0 || y + CPTR_H >= SCR_H - BAND_H) return 0;
-    if (chatm && x + CPTR_W >= CHAT_X) return 0;
-    return 1;
-}
-static void cptr_draw(void) {   /* guarda el fondo y dibuja la flecha en el lienzo */
+static void cptr_draw(void) {   /* guarda el fondo y dibuja la flecha en el lienzo, en la posicion del puntero */
     cptr_x = in_ptr.x; cptr_y = in_ptr.y; cptr_ok = 1;
+    gfx_noclip();
     gfx_canvas_save(cptr_x - 2, cptr_y - 2, CPTR_W, CPTR_H, cptr_under);
-    gfx_noclip(); ui_draw_cursor();
+    ui_draw_cursor_at(cptr_x, cptr_y);
+}
+static void cptr_hide(void) { if (cptr_ok) gfx_canvas_restore(cptr_x - 2, cptr_y - 2, CPTR_W, CPTR_H, cptr_under); }
+static void cptr_redraw(void) {   /* despues de cptr_hide y de dibujar debajo: la flecha otra vez en el mismo lugar */
+    if (!cptr_ok) return;
+    gfx_noclip();
+    gfx_canvas_save(cptr_x - 2, cptr_y - 2, CPTR_W, CPTR_H, cptr_under);
+    ui_draw_cursor_at(cptr_x, cptr_y);
+}
+static void cptr_mark(int x, int y) { gfx_ui_mark_rect(x - 2, y - 2, x - 2 + CPTR_W, y - 2 + CPTR_H); }
+/* redibuja solo una zona del lienzo (banda o columna del chat) y reconvierte solo esa zona; sin clics */
+static void zone_refresh(int x0, int y0, int x1, int y1, int tag, void (*fn)(void)) {
+    u32 sd = UI.down; int sc = UI.consumed;
+    UI.down = 0; UI.consumed = 1;
+    cptr_hide();
+    ui_hrec_start(tag);
+    gfx_clip(x0, y0, x1 - x0, y1 - y0);
+    fn();
+    gfx_noclip();
+    ui_hrec_stop();
+    cptr_redraw();
+    gfx_ui_mark_rect(x0, y0, x1, y1);
+    if (cptr_ok) cptr_mark(cptr_x, cptr_y);
+    gfx_ui_commit_rows();
+    UI.down = sd; UI.consumed = sc;
+}
+/* burbuja de la barra (clip/VOD, pantalla completa): la franja de arriba de la banda es video (lienzo negro); se limpia,
+   se vuelven los huecos del video a como estaban antes de la banda y se dibuja la banda con la burbuja nueva */
+static void draw_band_seek(void) {
+    gfx_video_mask_restore();
+    gfx_rect(0, SCR_H - BAND_H - 24, SCR_W, 24, 0x000000);
+    draw_band();
+}
+static unsigned sig_s(unsigned h, const char *s) { if (s) for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u; return (h ^ 0xFFu) * 16777619u; }
+static unsigned sig_i(unsigned h, long v) { return (h ^ (unsigned)v ^ (unsigned)(v >> 16)) * 16777619u; }
+/* lo que muestra la banda (si cambia, se redibuja solo la banda) */
+static unsigned band_sig(void) {
+    unsigned h = 2166136261u;
+    int media = watching_media();
+    if (media) {
+        double dur = tp_duration() > 0 ? tp_duration() : (watching_vod ? cur_vod.duration : cur_clip.duration);
+        double pos = kseek_drag ? kdrag_frac * dur : tp_position(), fr;
+        if (pos < 0) pos = 0;
+        fr = dur > 0 ? pos / dur : 0; if (fr > 1) fr = 1;
+        h = sig_i(h, (long)pos); h = sig_i(h, (long)dur); h = sig_i(h, (long)((SCR_W - 24) * fr));
+    } else {
+        double ld = tp_live_delay();
+        if (tp_paused() || ld >= 2) h = sig_i(h, 1000000L + (long)(ld + 0.5));
+        else h = sig_i(h, live_uptime(pinfo.start));
+    }
+    h = sig_i(h, media); h = sig_i(h, tp_paused()); h = sig_i(h, tp_state()); h = sig_i(h, tp_volume());
+    h = sig_i(h, kseek_drag); h = sig_i(h, kvol_drag); h = sig_i(h, (long)(tp_fps() + 0.5));
+    h = sig_s(h, tp_status()); h = sig_s(h, k_server[0] ? pm_name(k_play_mode) : tp_mode_text());
+    if (tp_state() == TP_ERROR) h = sig_s(h, tp_error());
+    h = sig_i(h, k_last_mock && k_server_ok);
+    return h;
+}
+/* tarjeta / tira del canal, chip de calidad y botones (si cambia, se repinta todo) */
+static unsigned info_sig(void) {
+    const kstream_t *c = &pinfo;
+    unsigned h = 2166136261u;
+    h = sig_s(h, c->name); h = sig_s(h, c->title); h = sig_s(h, c->cat); h = sig_s(h, c->lang);
+    h = sig_i(h, c->viewers); h = sig_i(h, c->verified);
+    h = sig_i(h, (long)(unsigned long)thumb_get(c->avatar));
+    h = sig_i(h, tp_state() == TP_PLAYING); h = sig_i(h, watching_media()); h = sig_i(h, watching_vod); h = sig_i(h, watch_details);
+    h = sig_i(h, (curpic && tp_has_video()) ? curpic->h : (tp_state() == TP_PLAYING ? -1 : -2));
+    h = sig_i(h, social_favorite(pinfo.slug));
+    return h;
 }
 static int watch_frame(int input, int pmoved) {
     const tv_pic_t *pic = curpic;
     static int ptr_dirty = 0;
+    static unsigned band_was = 0, info_was = 0, toast_was = 0;
+    static u64 band_t = 0, chat_t = 0, seek_t = 0;
+    static int full_pending = 0, seek_pending = 0;
     int has = pic && tp_has_video();
     int wait = has && tp_waiting();
     static int wait_was = 0;
+    (void)pmoved;
     if (wait != wait_was) { wait_was = wait; input = 1; dlog("player: indicador de carga %s", wait ? "visible" : "oculto (primer cuadro nuevo)"); }
     if (fs_details_was != watch_details) { fs_details_was = watch_details; fs_last_pic = NULL; fs_last_osd = 0; fs_osd_was = -1; input = 1; }
     int chatm = watch_details && chat_col_ok();
     int osd = chatm || ticks_to_millisecs(gettime() - osd_t) < 5000 || tp_state() != TP_PLAYING || tp_paused();   /* en pausa los controles quedan a la vista */
     u64 now = gettime();
     int ms = ticks_to_millisecs(now - fs_last_osd), g = chat_gen() + poll_gen() * 7919;
-    int fastptr = 0, dirty;
-    if (pmoved && !input) {   /* solo se movio el puntero */
-        if (osd && in_ptr.valid && cptr_ok && osd == fs_osd_was && cptr_zone_ok(cptr_x, cptr_y, chatm) && cptr_zone_ok(in_ptr.x, in_ptr.y, chatm)) fastptr = 1;
-        else input = 1;
+    int bot = SCR_H - BAND_H;
+    /* puntero: se ve (pv) y se movio / aparecio / desaparecio respecto de donde esta dibujado */
+    int pv = osd && in_ptr.valid;
+    int hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0, hc = 0, pchg = 0;
+    if (pv != cptr_ok) pchg = 1;
+    else if (pv && (in_ptr.x != cptr_x || in_ptr.y != cptr_y)) {
+        hc = ui_hrec_changed(cptr_ok, cptr_x, cptr_y, pv, in_ptr.x, in_ptr.y, &hx0, &hy0, &hx1, &hy1);
+        pchg = hc || abs(in_ptr.x - cptr_x) + abs(in_ptr.y - cptr_y) >= 2;   /* temblor de 1 px del IR: no redibujar */
+    }
+    if (pchg && pv != cptr_ok) hc = ui_hrec_changed(cptr_ok, cptr_x, cptr_y, pv, in_ptr.x, in_ptr.y, &hx0, &hy0, &hx1, &hy1);
+    int fastptr = 0, zband = 0, zchat = 0, zseek = 0, dirty;
+    unsigned tsv = ui_toast_sig();   /* con un aviso en pantalla (se dibuja encima de todo) no se redibujan zonas sueltas */
+    if (pchg && !input) {
+        if (!osd || osd != fs_osd_was || hc >= 4) input = 1;                /* controles apareciendo */
+        else if (hc == 3) {                                                 /* burbuja de la barra de clip/VOD */
+            fastptr = 1;
+            if (has && !chatm && !wait && !tsv) seek_pending = 1;           /* solo banda + franja de la burbuja */
+            else full_pending = 1;                                          /* con el chat: todo, a lo sumo ~15 por segundo */
+        }
+        else if (!hc) fastptr = 1;                                          /* ningun resalte cambia: solo el puntero */
+        else if (has && !tsv && hy0 >= bot) { fastptr = 1; zband = 1; }     /* resalte dentro de la banda */
+        else if (has && !tsv && chatm && hx0 >= CHAT_X && hy1 <= bot) { fastptr = 1; zchat = 1; }   /* resalte dentro del chat */
+        else input = 1;                                                     /* globos que salen de su zona: todo */
     }
     if (!has) dirty = input || ms >= 33 || osd != fs_osd_was;
-    else if (chatm) dirty = input || osd != fs_osd_was || (g != last_chat_gen && ms >= 250) || ms >= 1000;
-    else dirty = input || osd != fs_osd_was || (osd && ms >= 250);
+    else dirty = input || osd != fs_osd_was;
     if (wait && ms >= 80) dirty = 1;   /* el spinner gira */
+    if (full_pending && ms >= 66) dirty = 1;
+    if (!dirty && seek_pending && ticks_to_millisecs(now - seek_t) >= 33) {
+        if (has && osd && osd == fs_osd_was && !chatm && !wait && !tsv) zseek = 1; else dirty = 1;
+    }
+    if (!dirty && has && osd) {
+        if (tsv != toast_was) { if (ms >= 100) dirty = 1; }                 /* aviso que aparece, se desvanece o se va */
+        else if (ticks_to_millisecs(now - band_t) >= 250) {
+            band_t = now;
+            if (info_sig() != info_was) dirty = 1;
+            else if (band_sig() != band_was) { if (tsv) dirty = 1; else zband = 1; }
+        }
+        if (!dirty && chatm) {
+            int cms = ticks_to_millisecs(now - chat_t);
+            if ((g != last_chat_gen && cms >= 250) || cms >= 1000) { if (tsv) dirty = 1; else zchat = 1; }
+        }
+    }
     if (dirty) {
         gfx_clear(0x000000);
         gfx_video_mask_clear();
+        ui_hrec_start(-1);
         if (!has) {
             const kimg_t *th = thumb_get(pinfo.thumb);
             int vh = gfx_widescreen() ? SCR_H : 360, vy = (SCR_H - vh) / 2, cx = chatm ? CHAT_X / 2 : SCR_W / 2;
@@ -2592,32 +2708,54 @@ static int watch_frame(int input, int pmoved) {
         }
         if (!chatm) pts_bw = 0;   /* v1.8: el boton de la columna del chat ya no esta */
         if (osd) { if (chatm) draw_info_strip(); else { draw_info_card(); draw_points_fs(); } }
-        if (chatm) { draw_chat_panel(); last_chat_gen = g; }
-        if (osd) draw_band();
+        if (chatm) { ui_hrec_tag(2); draw_chat_panel(); last_chat_gen = g; chat_t = now; }
+        gfx_video_mask_snapshot();
+        if (osd) { ui_hrec_tag(1); draw_band(); }
+        ui_hrec_tag(0);
         if (wait) draw_wait_pill(chatm);
         ui_draw_toast(SCR_H);
+        ui_hrec_stop();
         cptr_ok = 0;
         if (osd && in_ptr.valid) cptr_draw();   /* puntero del reproductor (mismo de siempre, verde Kick) */
         gfx_ui_cache_rows(0, SCR_H);
         fs_last_osd = now;
         ptr_dirty = 0;
-    } else if (fastptr && (in_ptr.x != cptr_x || in_ptr.y != cptr_y)) {
-        int ox = cptr_x - 2, oy = cptr_y - 2;
-        gfx_canvas_restore(ox, oy, CPTR_W, CPTR_H, cptr_under);
-        cptr_draw();
-        gfx_ui_mark_rect(ox, oy, ox + CPTR_W, oy + CPTR_H);
-        gfx_ui_mark_rect(cptr_x - 2, cptr_y - 2, cptr_x - 2 + CPTR_W, cptr_y - 2 + CPTR_H);
-        gfx_ui_commit_rows();
-        ptr_dirty = 1;
+        toast_was = ui_toast_sig(); band_t = now;
+        full_pending = seek_pending = 0;
+        if (has && osd) { info_was = info_sig(); band_was = band_sig(); }
+    } else {
+        if (fastptr) {
+            int ox = cptr_x, oy = cptr_y, had = cptr_ok;
+            cptr_hide(); cptr_ok = 0;
+            if (pv) cptr_draw();
+            if (had) cptr_mark(ox, oy);
+            if (cptr_ok) cptr_mark(cptr_x, cptr_y);
+            gfx_ui_commit_rows();
+            ptr_dirty = 1;
+        }
+        if (zchat) { zone_refresh(CHAT_X, 0, SCR_W, bot, 2, draw_chat_panel); last_chat_gen = g; chat_t = now; ptr_dirty = 1; }
+        if (zseek) { zone_refresh(0, bot - 24, SCR_W, SCR_H, 1, draw_band_seek); seek_pending = 0; seek_t = now; zband = 0; band_was = band_sig(); band_t = now; ptr_dirty = 1; }
+        if (zband) { zone_refresh(0, bot, SCR_W, SCR_H, 1, draw_band); band_was = band_sig(); band_t = now; ptr_dirty = 1; }
     }
     fs_osd_was = osd;
     int anim = 0;
-    if (chatm) { anim_strain_update(); anim = !dirty && chat_anim_tick() > 0; }
+    if (chatm) {
+        anim_strain_update();
+        if (!dirty && chat_anim_due()) {
+            /* el emote animado se dibuja entero (con su fondo): si el puntero lo pisa, sacarlo antes y ponerlo despues */
+            int over = cptr_ok && cptr_x - 2 + CPTR_W > CHAT_X;
+            if (over) cptr_hide();
+            anim = chat_anim_tick() > 0;
+            if (over) { cptr_redraw(); cptr_mark(cptr_x, cptr_y); gfx_ui_commit_rows(); anim = 1; }
+        }
+    }
     else chat_anim_reset();
     int newpic = has && (pic != fs_last_pic || pic->pts != fs_last_pts);
     if (!newpic && !dirty && !anim && !(ptr_dirty && ticks_to_millisecs(now - fs_last_comp) >= 30)) return 0;   /* el puntero sin cuadro nuevo se muestra como mucho a ~30 por segundo */
     ptr_dirty = 0; fs_last_comp = now;
     if (has) { fs_last_pic = pic; fs_last_pts = pic->pts; }
+    /* el video tapa el lienzo: el puntero se vuelve a poner encima en el mismo XFB, antes de mostrarlo */
+    if (osd && cptr_ok) gfx_set_overlay(cptr_x - 2, cptr_y - 2, CPTR_W, CPTR_H);
     if (!has) { memset(rowsrc, 2, sizeof(rowsrc)); gfx_composite(NULL, 0, 0, 0, 0, rowsrc); }
     else {
         if (osd) { memset(rowsrc, 1, SCR_H - BAND_H); memset(rowsrc + SCR_H - BAND_H, 2, BAND_H); }
@@ -2625,8 +2763,6 @@ static int watch_frame(int input, int pmoved) {
         else { memset(rowsrc, 0, sizeof(rowsrc)); gfx_video_mask_clear(); }
         gfx_composite(pic, 0, 0, SCR_W, SCR_H, rowsrc);
     }
-    /* el video tapa el lienzo: el puntero se vuelve a poner encima (solo con los controles a la vista) */
-    if (osd && in_ptr.valid) gfx_overlay_canvas_rect(in_ptr.x - 1, in_ptr.y - 1, 22, 32);
     return 1;
 }
 
@@ -3291,7 +3427,7 @@ int main(int argc, char **argv) {
                     d &= ~WPAD_BUTTON_A; osd_t = gettime(); pts_force = 1;
                 }
                 static int pts_was = -1;
-                int pts_now = (points_visible() ? 1 : 0) | (points_claimable() ? 2 : 0) | (points_claiming() ? 4 : 0) | (in_ptr.valid ? 8 : 0) | (int)((points_balance() & 0xFFFFF) << 4);
+                int pts_now = (points_visible() ? 1 : 0) | (points_claimable() ? 2 : 0) | (points_claiming() ? 4 : 0) | ((in_ptr.valid && pts_show_claim()) ? 8 : 0) | (int)((points_balance() & 0xFFFFF) << 4);
                 if (pts_now != pts_was) { pts_was = pts_now; pts_force = 1; fs_osd_was = -1; }
             }
             /* La encuesta/QR solo si la columna del chat llevaba visible >=500 ms. */
@@ -3322,7 +3458,9 @@ int main(int argc, char **argv) {
 #ifdef OLD_PTR   /* SOLO medicion "antes": el puntero repinta todo como en la 1.5 */
             int wrote = watch_frame(d != 0 || wmoved || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A), 0);
 #else
-            int wrote = watch_frame(d != 0 || kseek_drag || kvol_drag || (in_ptr.held & WPAD_BUTTON_A) || pts_force, wmoved);
+            /* v1.8.2: mantener A apretado ya no repinta toda la interfaz en cada cuadro: solo al apretar (d) y al soltar */
+            static int helda_was = 0; int helda = (in_ptr.held & WPAD_BUTTON_A) != 0, helda_edge = helda != helda_was; helda_was = helda;
+            int wrote = watch_frame(d != 0 || kseek_drag || kvol_drag || helda_edge || pts_force, wmoved);
 #endif
             pts_force = 0;
             guard_where("watch: acciones");

@@ -17,7 +17,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.8.1"
+#define TV_VERSION "1.8.2"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) KickWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/KickWii/"
 #define TV_APP_NAME    "KickWii"
@@ -81,6 +81,13 @@ enum { BS_NORMAL = 0, BS_ACCENT, BS_GHOST, BS_ICON };
 int  ui_button(int x, int y, int w, int h, const char *label, int icon, int style, int focus);
 void ui_present(void);
 void ui_draw_cursor(void);
+void ui_draw_cursor_at(int x, int y);   /* v1.8.2: flecha cacheada (sprite) en esa posicion */
+/* v1.8.2: zonas de resalte registradas mientras se dibuja el reproductor (tag: 0 general, 1 banda, 2 chat) */
+void ui_hrec_start(int tag);            /* tag < 0: borra todo; si no, borra solo las de ese tag */
+void ui_hrec_tag(int tag);
+void ui_hrec_stop(void);
+void ui_hrec_track(void);               /* la ultima zona cambia con la posicion del puntero (burbuja de la barra) */
+int  ui_hrec_changed(int ov, int ox, int oy, int nv, int nx, int ny, int *bx0, int *by0, int *bx1, int *by1);
 void ui_set_backdrop(void (*fn)(void));
 void ui_backdrop_suspend(int on);
 void ui_backdrop(int dim);
@@ -92,6 +99,7 @@ void ui_notice(const char *msg);   /* aviso fijo (se dibuja donde el toast cuand
 void qr_draw(const char *url);          /* mismo renderer que el login QR */
 void ui_draw_toast(int ybottom);
 int  ui_toast_visible(void);
+unsigned ui_toast_sig(void);   /* v1.8.2: cambia cuando cambia lo que dibuja ui_draw_toast */
 void ui_overlay_enter(void);  /* pantalla modal (QR, login, voto): el video sigue atras */
 void ui_overlay_leave(void);
 int  ui_overlay_open(void);
@@ -324,6 +332,7 @@ void thumbs_mem(char *out, int cap);
 void thumbs_anim_gc(void);
 void chat_anim_begin(void);                /* antes de redibujar todo el panel de chat */
 void chat_anim_reset(void);
+int  chat_anim_due(void);                  /* v1.8.2: 1 si el proximo chat_anim_tick va a dibujar */
 int  chat_anim_tick(void);                 /* avanza los emotes animados visibles; filas reescritas */
 int  chat_anim_count(void);
 void chat_anim_stats(unsigned *rows, unsigned *ticks);
@@ -405,6 +414,9 @@ extern volatile u32 tp_dec_us;
 void gfx_video_to_canvas(const tv_pic_t *p, int x, int y, int w, int h, int y0, int y1);
 void gfx_ui_cache_rows(int y0, int y1);
 void gfx_overlay_canvas_rect(int x, int y, int w, int h);
+void gfx_set_overlay(int x, int y, int w, int h);
+void gfx_video_mask_snapshot(void);   /* v1.8.2: guarda los huecos del video */
+void gfx_video_mask_restore(void);    /* v1.8.2: vuelve a esos huecos */   /* v1.8.2: el proximo gfx_composite copia ese rectangulo de la UI encima del video antes de mostrar */
 void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsigned char *rowsrc);
 extern int gfx_present_count;
 int  gfx_widescreen(void);

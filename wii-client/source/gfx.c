@@ -852,8 +852,7 @@ void gfx_video_mask_clear(void) {
 void gfx_video_mask_rect(int x, int y, int w, int h) {
     int i;
     if (w <= 0 || h <= 0) return;
-    if (!vmask_on) { for (i = 0; i < SCR_H; i++) { vspan_lo[i] = 0; vspan_hi[i] = FB_W; } vmask_on = 1; }
-    vmask_gen++;
+    if (!vmask_on) { for (i = 0; i < SCR_H; i++) { vspan_lo[i] = 0; vspan_hi[i] = FB_W; } vmask_on = 1; vmask_gen++; }
     int fx0 = SAFE_X + x * SAFE_W / SCR_W, fx1 = SAFE_X + ((x + w) * SAFE_W + SCR_W - 1) / SCR_W;
     int fy0 = SAFE_Y + y * SAFE_H / SCR_H - 1, fy1 = SAFE_Y + ((y + h) * SAFE_H + SCR_H - 1) / SCR_H + 1;
     if (x <= 0) fx0 = 0;
@@ -864,11 +863,25 @@ void gfx_video_mask_rect(int x, int y, int w, int h) {
     if (fy1 > SCR_H) fy1 = SCR_H;
     fx0 &= ~1; fx1 = (fx1 + 1) & ~1;
     if (fx1 > FB_W) fx1 = FB_W;
-    int left = (fx0 + fx1) / 2 < FB_W / 2;
+    int left = (fx0 + fx1) / 2 < FB_W / 2, chg = 0;
     for (i = fy0; i < fy1; i++) {
-        if (left) { if (fx1 > vspan_lo[i]) vspan_lo[i] = fx1; }
-        else { if (fx0 < vspan_hi[i]) vspan_hi[i] = fx0; }
+        if (left) { if (fx1 > vspan_lo[i]) { vspan_lo[i] = fx1; chg = 1; } }
+        else { if (fx0 < vspan_hi[i]) { vspan_hi[i] = fx0; chg = 1; } }
     }
+    if (chg) vmask_gen++;   /* v1.8.2: el mismo hueco otra vez no obliga a recomponer todo el XFB */
+}
+/* v1.8.2: foto de los huecos (antes de la banda) para redibujar la banda y la burbuja de la barra sin repintar todo */
+static short vsnap_lo[SCR_H] KW_MEM2_BSS("gfx_vsnaplo"), vsnap_hi[SCR_H] KW_MEM2_BSS("gfx_vsnaphi");
+static int vsnap_on = 0;
+void gfx_video_mask_snapshot(void) {
+    vsnap_on = vmask_on;
+    if (vmask_on) { memcpy(vsnap_lo, vspan_lo, sizeof vsnap_lo); memcpy(vsnap_hi, vspan_hi, sizeof vsnap_hi); }
+}
+void gfx_video_mask_restore(void) {
+    if (vsnap_on == vmask_on && (!vmask_on || (!memcmp(vsnap_lo, vspan_lo, sizeof vsnap_lo) && !memcmp(vsnap_hi, vspan_hi, sizeof vsnap_hi)))) return;
+    vmask_on = vsnap_on;
+    if (vmask_on) { memcpy(vspan_lo, vsnap_lo, sizeof vsnap_lo); memcpy(vspan_hi, vsnap_hi, sizeof vsnap_hi); }
+    vmask_gen++;
 }
 void gfx_vgrad_a(int x, int y, int w, int h, u32 c, int a0, int a1) {
     int j;
@@ -880,6 +893,9 @@ void gfx_hgrad_a(int x, int y, int w, int h, u32 c, int a0, int a1) {
     if (w <= 0) return;
     for (i = 0; i < w; i++) gfx_rect_a(x + i, y, 1, h, c, a0 + (a1 - a0) * i / w);
 }
+static void overlay_rect_to(u32 *dst, int x, int y, int w, int h);
+static int ov_x, ov_y, ov_w = 0, ov_h = 0;
+void gfx_set_overlay(int x, int y, int w, int h) { ov_x = x; ov_y = y; ov_w = w; ov_h = h; }
 void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsigned char *rowsrc) {
     static int xm[FB_W];
 #ifdef KBD_BENCH
@@ -944,6 +960,11 @@ void gfx_composite(const tv_pic_t *p, int vx, int vy, int vw, int vh, const unsi
             d[(rx+x)/2]=((u32)Y[s0]<<24)|((u32)U[s0>>1]<<16)|((u32)Y[s1]<<8)|V[s0>>1];
         }
     }
+    /* v1.8.2: el puntero va encima del video en ESTE XFB, antes de vaciar la cache y de pedirlo en el proximo
+       retrazado (antes se copiaba despues de VIDEO_WaitVSync, sobre el XFB que ya se estaba mostrando, con una
+       segunda limpieza de cache de todo el XFB en cada cuadro: el puntero parpadeaba y le robaba tiempo al video). */
+    if(ov_w>0&&ov_h>0&&ui_cache_valid)overlay_rect_to(dst,ov_x,ov_y,ov_w,ov_h);
+    ov_w=ov_h=0;
     DCFlushRange(xfb[cur],VIDEO_GetFrameBufferSize(rmode));
     VIDEO_SetNextFramebuffer(xfb[cur]);VIDEO_Flush();
 #ifdef KBD_BENCH
@@ -1025,9 +1046,13 @@ void gfx_canvas_restore(int x, int y, int w, int h, const u32 *buf) {
 
 /* puntero en el reproductor: copia un rectangulo del lienzo (ya convertido a YUYV en uicache) encima del
  * cuadro compuesto, asi el video no lo tapa. Coordenadas del lienzo. */
+static void overlay_rect_to(u32 *dst, int x, int y, int w, int h);
 void gfx_overlay_canvas_rect(int x, int y, int w, int h) {
     if (!uicache || !ui_cache_valid || w <= 0 || h <= 0) return;
-    u32 *dst = (u32 *)xfb[cur];
+    overlay_rect_to((u32 *)xfb[cur], x, y, w, h);
+    DCFlushRange(xfb[cur], VIDEO_GetFrameBufferSize(rmode));
+}
+static void overlay_rect_to(u32 *dst, int x, int y, int w, int h) {
     int stride = rmode->fbWidth / 2, fh = rmode->xfbHeight;
     int yoff = (fh - SCR_H) / 2, xoff = (rmode->fbWidth - FB_W) / 4;
     if (yoff < 0) yoff = 0;
@@ -1044,5 +1069,4 @@ void gfx_overlay_canvas_rect(int x, int y, int w, int h) {
         u32 *d = dst + (f + yoff) * stride + xoff, *s = uicache + f * (FB_W / 2);
         for (int c = c0 / 2; c < c1 / 2; c++) if (s[c] != blk) d[c] = s[c];   /* solo la flecha: el fondo negro del lienzo deja ver el video */
     }
-    DCFlushRange(dst, VIDEO_GetFrameBufferSize(rmode));
 }

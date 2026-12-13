@@ -50,7 +50,46 @@ void ui_set_backdrop(void (*fn)(void)) {
  * que el bucle principal), asi lo anotado dentro de una capa llega a log.txt aunque la capa quede abierta mucho rato. */
 void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; if ((down & WPAD_BUTTON_HOME) || in_home_latch) ui_quit = 1; dlog_flush(0); }
 
+/* v1.8.2: registro de las zonas que pregunta ui_hover mientras se dibuja el reproductor. Con eso el
+ * reproductor sabe, sin redibujar nada, si mover el puntero cambia algun resalte (boton, chip, barra):
+ * si no cambia ninguno, el puntero se mueve solo (capa aparte), tambien sobre la banda y el chat. */
+#define HREC_MAX 96
+static struct { short x, y, w, h; unsigned char tag, track; } hrec[HREC_MAX] KW_MEM2_BSS("ui_hrec");   /* MEM2: nada de MEM1 */
+static int hrec_n = 0, hrec_on = 0, hrec_tag = 0, hrec_over = 0;
+void ui_hrec_start(int tag) {
+    if (tag < 0) { hrec_n = 0; hrec_over = 0; tag = 0; }
+    else { int k = 0; for (int i = 0; i < hrec_n; i++) if (hrec[i].tag != tag) hrec[k++] = hrec[i]; hrec_n = k; }
+    hrec_tag = tag; hrec_on = 1;
+}
+void ui_hrec_tag(int tag) { hrec_tag = tag; }
+void ui_hrec_stop(void) { hrec_on = 0; }
+void ui_hrec_track(void) { if (hrec_on && hrec_n > 0) hrec[hrec_n - 1].track = 1; }
+/* 0: ningun resalte cambia; 1: cambia alguno (b*: rectangulo que los cubre); 3: cambia una zona que sigue al puntero;
+ * 4: no se pudieron anotar todas las zonas (hay que repintar todo) */
+int ui_hrec_changed(int ov, int ox, int oy, int nv, int nx, int ny, int *bx0, int *by0, int *bx1, int *by1) {
+    int r = 0, x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
+    if (hrec_over) r = 4;
+    for (int i = 0; i < hrec_n && r < 3; i++) {
+        int x = hrec[i].x, y = hrec[i].y, w = hrec[i].w, h = hrec[i].h;
+        int a = ov && ox >= x && ox < x + w && oy >= y && oy < y + h;
+        int b = nv && nx >= x && nx < x + w && ny >= y && ny < y + h;
+        if (hrec[i].track && (a != b || (b && (ox != nx || oy != ny)))) { r = 3; break; }
+        if (a != b) {
+            r = 1;
+            if (x < x0) x0 = x;
+            if (y < y0) y0 = y;
+            if (x + w > x1) x1 = x + w;
+            if (y + h > y1) y1 = y + h;
+        }
+    }
+    if (bx0) { *bx0 = x0; *by0 = y0; *bx1 = x1; *by1 = y1; }
+    return r;
+}
 int ui_hover(int x, int y, int w, int h) {
+    if (hrec_on) {
+        if (hrec_n < HREC_MAX) { hrec[hrec_n].x = x; hrec[hrec_n].y = y; hrec[hrec_n].w = w; hrec[hrec_n].h = h; hrec[hrec_n].tag = hrec_tag; hrec[hrec_n].track = 0; hrec_n++; }
+        else hrec_over = 1;
+    }
     return in_ptr.valid && in_ptr.x >= x && in_ptr.x < x + w && in_ptr.y >= y && in_ptr.y < y + h;
 }
 
@@ -97,14 +136,67 @@ void ui_logo(int x, int y, int s) {
     gfx_line(x + s * 30 / 100 + t / 2, y + s / 2, x + s * 72 / 100, y + s * 78 / 100, t, C_DARK);
 }
 
-void ui_draw_cursor(void) {
-    if (!in_ptr.valid) return;
-    int x = in_ptr.x, y = in_ptr.y;
+static void cursor_prims(int x, int y) {
     /* flecha propia: sombra + borde blanco + relleno de acento */
     gfx_tri(x + 2, y + 3, x + 2, y + 25, x + 18, y + 19, 0x000000);
     gfx_tri(x, y, x, y + 23, x + 17, y + 17, 0xFFFFFF);
     gfx_tri(x + 2, y + 5, x + 2, y + 18, x + 12, y + 15, C_ACCENT);
     gfx_line(x + 6, y + 18, x + 10, y + 26, 4, 0xFFFFFF);
+}
+/* v1.8.2: la flecha se rasteriza una sola vez (triangulos con 16 submuestras por pixel en coma flotante, antes en
+ * cada cuadro que se movia el puntero) a un sprite premultiplicado: se dibuja sobre negro y sobre blanco, y de la
+ * diferencia sale la cobertura de cada pixel. Despues cada cuadro es una mezcla de 26x34 pixeles, mismo resultado. */
+#define CUR_W 26
+#define CUR_H 34
+#define CUR_OX 2
+#define CUR_OY 2
+static u32 cur_f[CUR_W * CUR_H] KW_MEM2_BSS("ui_curf"); static unsigned char cur_a[CUR_W * CUR_H] KW_MEM2_BSS("ui_cura"); static int cur_ok = 0;
+static void cursor_build(void) {
+    static u32 save[CUR_W * CUR_H] KW_MEM2_BSS("ui_cursave"), onb[CUR_W * CUR_H] KW_MEM2_BSS("ui_curonb");
+    int x0, y0, x1, y1;
+    gfx_get_clip(&x0, &y0, &x1, &y1);
+    gfx_noclip();
+    gfx_canvas_save(0, 0, CUR_W, CUR_H, save);
+    gfx_rect(0, 0, CUR_W, CUR_H, 0x000000); cursor_prims(CUR_OX, CUR_OY);
+    gfx_canvas_save(0, 0, CUR_W, CUR_H, onb);
+    gfx_rect(0, 0, CUR_W, CUR_H, 0xFFFFFF); cursor_prims(CUR_OX, CUR_OY);
+    for (int i = 0; i < CUR_W * CUR_H; i++) {
+        u32 b = onb[i], w = canvas[(i / CUR_W) * SCR_W + i % CUR_W];
+        int d = (int)((w >> 8) & 255) - (int)((b >> 8) & 255);   /* blanco - negro = 255 * (1 - cobertura) */
+        d = d < 0 ? 0 : (d > 255 ? 255 : d);
+        cur_a[i] = (unsigned char)(255 - d); cur_f[i] = b;
+    }
+    gfx_canvas_restore(0, 0, CUR_W, CUR_H, save);
+    gfx_clip(x0, y0, x1 - x0, y1 - y0);
+    cur_ok = 1;
+}
+void ui_draw_cursor_at(int x, int y) {
+    if (!cur_ok) cursor_build();
+    int x0, y0, x1, y1;
+    gfx_get_clip(&x0, &y0, &x1, &y1);
+    for (int j = 0; j < CUR_H; j++) {
+        int yy = y - CUR_OY + j;
+        if (yy < y0 || yy >= y1) continue;
+        u32 *row = canvas + yy * SCR_W;
+        for (int i = 0; i < CUR_W; i++) {
+            int xx = x - CUR_OX + i, a = cur_a[j * CUR_W + i];
+            if (!a || xx < x0 || xx >= x1) continue;
+            u32 f = cur_f[j * CUR_W + i];
+            if (a >= 255) { row[xx] = f; continue; }
+            u32 d = row[xx]; unsigned ia = 255 - a;
+            u32 r = ((f >> 16) & 255) + (((d >> 16) & 255) * ia + 127) / 255;
+            u32 g = ((f >> 8) & 255) + (((d >> 8) & 255) * ia + 127) / 255;
+            u32 bb = (f & 255) + ((d & 255) * ia + 127) / 255;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (bb > 255) bb = 255;
+            row[xx] = (r << 16) | (g << 8) | bb;
+        }
+    }
+}
+void ui_draw_cursor(void) {
+    if (!in_ptr.valid) return;
+    ui_draw_cursor_at(in_ptr.x, in_ptr.y);
 }
 
 void ui_present(void) {
@@ -157,6 +249,15 @@ void ui_notice(const char *msg) { if (msg && msg[0]) utf8_copy(notice_msg, sizeo
 int ui_toast_visible(void) {
     if (!toast_msg[0] || !toast_t) return 0;
     return ticks_to_millisecs(gettime() - toast_t) <= 4300;
+}
+unsigned ui_toast_sig(void) {
+    u32 ms = toast_msg[0] && toast_t ? ticks_to_millisecs(gettime() - toast_t) : 99999;
+    unsigned h = 2166136261u; const char *m = NULL; int a = 0;
+    if (ms <= 4300) { m = toast_msg; a = ms > 4000 && !notice_msg[0] ? 1 + (int)((4300 - ms) / 100) : 255; }
+    else if (notice_msg[0]) { m = notice_msg; a = 255; }
+    if (!m) return 0;
+    for (; *m; m++) h = (h ^ (unsigned char)*m) * 16777619u;
+    return (h ^ (unsigned)a) * 16777619u | 1u;
 }
 static void draw_pill(const char *toast_msg, int a, int ybottom);
 void ui_draw_toast(int ybottom) {
