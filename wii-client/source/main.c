@@ -23,6 +23,7 @@
 #include <fat.h>
 #include <curl/curl.h>
 #include "tv.h"
+#include "wii_fx.h"
 #include "guard.h"
 #include "dlog.h"
 #include "mem2.h"
@@ -624,13 +625,16 @@ static int topbar(void) {
     for (i = 0; i < NV_N; i++) tot += w[i];
     int px = (SCR_W - tot - 8) / 2, py = 10, ph = 32;
     if (px < 116) px = 116;
-    gfx_rrect(px, py, tot + 8, ph, 16, 0x000000, 185);
-    gfx_rframe(px, py, tot + 8, ph, 16, 1, 0x2A2D33, 255);
+    gfx_rrect(px, py, tot + 8, ph, 16, 0x000000, 195);
+    wii_fx_gloss(px, py, tot + 8, ph, 16, 28);
+    gfx_rframe(px, py, tot + 8, ph, 16, 1, 0x363A42, 255);
     int x = px + 4, tab = nav_tab();
     for (i = 0; i < NV_N; i++) {
         int hov = ui_hover(x, py + 2, w[i], ph - 4), foc = nav_focus == i;
-        if (foc) gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0xFFFFFF, 255);
-        else if (hov) gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0x2F3238, 255);
+        int te = wii_fx_ease(wii_fx_rect_id(x, py, w[i], ph), hov || foc);
+        if (foc) { gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0xFFFFFF, 255); wii_fx_gloss(x, py + 3, w[i], ph - 6, 13, 46); }
+        else if (te > 0) { gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0x2F3238, (te * 235) / 255); wii_fx_gloss(x, py + 3, w[i], ph - 6, 13, (te * 26) / 255); }
+        else if (i == tab) { gfx_rrect(x, py + 3, w[i], ph - 6, 13, 0x1A2616, 210); wii_fx_gloss(x, py + 3, w[i], ph - 6, 13, 24); }
         u32 c = foc ? C_DARK : (i == tab ? C_ACCENT : C_TEXT);
         if (i == 0) gfx_icon(IC_SEARCH, x + w[i] / 2, py + ph / 2, 15, c);
         else gfx_text_c(&font_bold, x + w[i] / 2, py + (ph - font_bold.line_h) / 2 + 1, lab[i], c);
@@ -1385,13 +1389,17 @@ static int card_pos(int i, int *x, int *y) {
 }
 static int draw_card(const kstream_t *s, int x, int y, int focus) {
     int hov = ui_hover(x, y, CW, CH);
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, CW, CH), hov || focus);
+    int dy = (ease * 3 + 127) / 255;
+    int cy = y - dy;
     const kimg_t *im = thumb_get(s->thumb);
-    if (im) blit_cover(im, x, y, CW, TH, 8);
-    else { gfx_rrect(x, y, CW, TH, 8, gfx_mix(s->color, C_BG, 120), 255); gfx_text_c(&font_big, x + CW / 2, y + TH / 2 - 18, s->shortn, 0xFFFFFF); }
-    live_badge(x + 8, y + 8);
-    view_badge(x + 8, y + TH - 26, s->viewers);
-    if (s->mature) { gfx_rrect(x + CW - 36, y + 8, 28, 17, 4, C_LIVE, 255); gfx_text(&font_small, x + CW - 31, y + 9, "+18", 0xFFFFFF); }
-    if (hov || focus) gfx_rframe(x - 3, y - 3, CW + 6, TH + 6, 10, 3, C_ACCENT, 255);
+    if (im) blit_cover(im, x, cy, CW, TH, 8);
+    else { gfx_rrect(x, cy, CW, TH, 8, gfx_mix(s->color, C_BG, 120), 255); gfx_text_c(&font_big, x + CW / 2, cy + TH / 2 - 18, s->shortn, 0xFFFFFF); }
+    if (ease > 0) wii_fx_gloss(x, cy, CW, TH, 8, (ease * 32) / 255);
+    live_badge(x + 8, cy + 8);
+    view_badge(x + 8, cy + TH - 26, s->viewers);
+    if (s->mature) { gfx_rrect(x + CW - 36, cy + 8, 28, 17, 4, C_LIVE, 255); gfx_text(&font_small, x + CW - 31, cy + 9, "+18", 0xFFFFFF); }
+    if (ease > 0) gfx_rframe(x - 3, cy - 3, CW + 6, TH + 6, 10, 3, C_ACCENT, ease);
     int my = y + TH + 8;
     avatar(s, s->avatar, x, my, 28, 0);
     gfx_text_fit(&font_bold, x + 36, my - 2, s->title[0] ? s->title : T("(sin t\xc3\xadtulo)"), hov || focus ? C_TEXT : 0xE6E6E6, CW - 38);
@@ -1401,8 +1409,10 @@ static int draw_card(const kstream_t *s, int x, int y, int focus) {
 }
 static int draw_more(int x, int y, int focus) {
     int hov = ui_hover(x, y, CW, TH);
-    gfx_rrect(x, y, CW, TH, 8, hov || focus ? C_PANEL2 : C_PANEL, 255);
-    if (hov || focus) gfx_rframe(x - 3, y - 3, CW + 6, TH + 6, 10, 3, C_ACCENT, 255);
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, CW, TH), hov || focus);
+    gfx_rrect(x, y, CW, TH, 8, gfx_mix(C_PANEL, C_PANEL2, ease), 255);
+    wii_fx_gloss(x, y, CW, TH, 8, 14 + (ease * 18) / 255);
+    if (ease > 0) gfx_rframe(x - 3, y - 3, CW + 6, TH + 6, 10, 3, C_ACCENT, ease);
     gfx_icon(IC_DOWN, x + CW / 2, y + TH / 2 - 14, 22, C_ACCENT);
     gfx_text_c(&font_bold, x + CW / 2, y + TH / 2 + 4, T("Mostrar m\xc3\xa1s"), C_TEXT);
     return ui_click(x, y, CW, TH);
@@ -3244,6 +3254,7 @@ int main(int argc, char **argv) {
     fat_ok = fatInitDefault();
 #endif
     tp_init();
+    wii_fx_init();
     curl_global_init(CURL_GLOBAL_DEFAULT);
     i18n_init();               /* default: Wii system language; English for any other console language */
     k_lang_default_from_ui();  /* stream-language filter default follows it until the user picks one */
@@ -3381,6 +3392,7 @@ int main(int argc, char **argv) {
         if (in_ptr.valid && !in_ptr.virt) nav_focus = -1;
 
         if (screen == SCR_WATCH) {
+            wii_fx_set_watch(1);
 #ifdef AUTOTEST
             at_stats();
 #endif
@@ -3521,11 +3533,15 @@ int main(int argc, char **argv) {
         }
 
         /* pantallas con interfaz: redibujar solo si hace falta */
+        wii_fx_set_watch(0);
+        if (last_screen >= 0 && last_screen != SCR_WATCH && screen != last_screen) wii_fx_start_transition();
+        if (d & WPAD_BUTTON_B) wii_fx_play(WII_SFX_BACK);
         u64 now = gettime();
         int moved = abs(in_ptr.x - last_px) + abs(in_ptr.y - last_py) >= 2 || in_ptr.valid != last_pv;
         int ms = ticks_to_millisecs(now - last_full);
-        int dirty = d || moved || scroll != scroll_t || screen != last_screen || ms >= 250 || home_anim || plus_go || minus_go;
+        int dirty = d || moved || scroll != scroll_t || screen != last_screen || ms >= 250 || home_anim || plus_go || minus_go || wii_fx_animating();
         if (!dirty) { VIDEO_WaitVSync(); continue; }
+        wii_fx_frame_begin();
         thumbs_frame();
         {   /* interfaz nueva: al cambiar de pantalla o de destacado se sueltan las miniaturas que ya no se ven */
             static int trim_sig = -1; int sg = screen * 65536 + (screen == SCR_HOME ? sel * 8 + home_srow : 0);
@@ -3546,6 +3562,7 @@ int main(int argc, char **argv) {
         ui_present();
         last_full = now; last_px = in_ptr.x; last_py = in_ptr.y; last_pv = in_ptr.valid; last_screen = screen;
         if (UI.consumed) d &= ~WPAD_BUTTON_A;
+        else if ((d & WPAD_BUTTON_A) && !in_ptr.valid) { wii_fx_play(WII_SFX_CLICK); wii_fx_rumble(45); }
 
         /* acciones comunes: barra superior / lateral */
         int tb = 0;
@@ -3813,6 +3830,7 @@ int main(int argc, char **argv) {
     dlog_flush(1);
     points_stop();                           /* v1.8: corta el pedido de puntos en curso (no espera) */
     guard_kill_socks(LWP_THREAD_NULL);
+    wii_fx_shutdown();
     tp_shutdown_begin();
     int left = thumbs_shutdown();            EXSTEP("imagenes");
     kc_stop();                               EXSTEP("catalogo");

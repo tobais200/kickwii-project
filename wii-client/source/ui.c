@@ -14,6 +14,7 @@
 #include <wiiuse/wpad.h>
 #include <ogc/lwp.h>
 #include "tv.h"
+#include "wii_fx.h"
 #include "emote_text.h"
 #include "guard.h"
 #include "mem2.h"
@@ -48,7 +49,7 @@ void ui_set_backdrop(void (*fn)(void)) {
 /* v1.6 (ronda 3): ui_begin corre en cada cuadro de TODAS las capas (teclados, listas, QR, selector de emotes, cuenta) y del
  * bucle principal, siempre en el hilo principal: aca tambien se vuelca el registro (dlog_flush(0) solo escribe cada ~2 s, igual
  * que el bucle principal), asi lo anotado dentro de una capa llega a log.txt aunque la capa quede abierta mucho rato. */
-void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; if ((down & WPAD_BUTTON_HOME) || in_home_latch) ui_quit = 1; dlog_flush(0); }
+void ui_begin(u32 down) { UI.down = down; UI.consumed = 0; busy_on = 0; anim++; wii_fx_tick(); if ((down & WPAD_BUTTON_HOME) || in_home_latch) ui_quit = 1; dlog_flush(0); }
 
 /* v1.8.2: registro de las zonas que pregunta ui_hover mientras se dibuja el reproductor. Con eso el
  * reproductor sabe, sin redibujar nada, si mover el puntero cambia algun resalte (boton, chip, barra):
@@ -96,21 +97,28 @@ int ui_hover(int x, int y, int w, int h) {
 int ui_click(int x, int y, int w, int h) {
     if (UI.consumed || !(UI.down & WPAD_BUTTON_A) || !ui_hover(x, y, w, h)) return 0;
     UI.consumed = 1;
+    wii_fx_play(WII_SFX_CLICK);
+    wii_fx_rumble(45);
     return 1;
 }
 
 int ui_button(int x, int y, int w, int h, const char *label, int icon, int style, int focus) {
     int hov = ui_hover(x, y, w, h);
+    int ease = wii_fx_ease(wii_fx_rect_id(x, y, w, h), hov || focus);
     int r = h / 2 > 10 ? 10 : h / 2;
     u32 bg = C_PANEL2, fg = C_TEXT;
     if (style == BS_ACCENT) bg = C_ACCENT;
     if (style == BS_GHOST) bg = C_PANEL;
     if (style == BS_ICON) r = h / 2;
     if (style == BS_ACCENT) fg = C_DARK;
-    if (hov || focus) bg = style == BS_ACCENT ? 0x8DFF6A : gfx_mix(bg, 0xFFFFFF, 40);
+    if (ease > 0) {
+        u32 hot_bg = style == BS_ACCENT ? 0x8DFF6A : gfx_mix(bg, 0xFFFFFF, 46);
+        bg = gfx_mix(bg, hot_bg, ease);
+    }
     if (hov && (in_ptr.held & WPAD_BUTTON_A)) { y += 1; }
     gfx_rrect(x, y, w, h, r, bg, 255);
-    if (focus) gfx_rframe(x - 2, y - 2, w + 4, h + 4, r + 2, 2, style == BS_ACCENT ? 0xFFFFFF : C_ACCENT, 255);
+    wii_fx_gloss(x, y, w, h, r, style == BS_ACCENT ? 44 : 20 + (ease * 18) / 255);
+    if (focus || ease > 12) gfx_rframe(x - 2, y - 2, w + 4, h + 4, r + 2, 2, style == BS_ACCENT ? 0xFFFFFF : C_ACCENT, focus ? 255 : (ease * 170) / 255);
     const Font *bf = &font_bold;
     int tw = label && label[0] ? gfx_text_w(bf, label) : 0;
     int isz = h * 9 / 20;
@@ -201,6 +209,7 @@ void ui_draw_cursor(void) {
 
 void ui_present(void) {
     gfx_noclip();
+    wii_fx_draw_transition();
     ui_draw_cursor();
     gfx_present();
 }
