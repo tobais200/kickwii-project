@@ -48,7 +48,9 @@
 #ifndef POINTS_WEB_URL
 #define POINTS_WEB_URL "https://web.kick.com"
 #endif
-#define PTS_PRIO 55   /* v1.8.1: debajo de red 59 / audio 58 / video 56 del reproductor */
+#define PTS_PRIO 46   /* v1.8.4: debajo de la red (50), el demux/audio (54) y el video (56) del reproductor. Estaba en 55:
+                       * cuando v1.8.1 volvio a red 50 / demux 54, el apreton TLS de puntos (cada 50 s) quedo por ENCIMA de
+                       * la red y del audio y les sacaba CPU justo mientras bajaba un segmento. Debajo del chat (48). */
 #ifndef PTS_REQ_MS
 #define PTS_REQ_MS 10000                 /* limite duro de cada pedido (igual que CURLOPT_TIMEOUT) */
 #endif

@@ -45,6 +45,19 @@
  *     video 56 y el hilo de puntos baja de 60 a 55 (debajo del video, ya no le gana a nadie del reproductor).
  *   - voice_cb respeta el colchon de reanudacion (antes reanudaba con 1 bloque); el vigilante cuenta desde que arranca.
  *   - listas de segmentos (seg_dur/seg_uri/seg_map, 256 KB) movidas de la .bss de MEM1 a MEM2.
+ *
+ * v1.8.4 (que el directo no se pare a cada rato):
+ *   - anillo de audio 192 -> 320 bloques (8,2 s -> 13,7 s) en MEM2 (+1 MB de MEM2, nada de MEM1).
+ *   - arranque con ~3 s de audio (antes 1,5 s); tras un corte se reanuda con ~3 s, y si los cortes se repiten en menos
+ *     de 30 s el colchon sube a 4, 5 y 6 s; si en 8 s no se junta, reanuda con lo que haya (live_buf.c).
+ *   - en vivo la cola de segmentos comprimidos guarda hasta 12 segmentos de 2 s (~24 s; antes 3 = ~6 s), mismo tope de 8 MB.
+ *   - en vivo se arranca 8 segmentos de 2 s detras del borde (~16 s; antes 5 = ~10 s).
+ *   - un segmento que falla por red se reintenta hasta 4 veces antes de saltearlo (antes 2).
+ *   - prioridades adaptativas: normales (video 56 > demux 54 > red 50) con el colchon sano; si el audio por delante baja
+ *     de ~4 s o se corto, red 58 / demux 57 pasan por encima del video hasta recuperar ~7 s.
+ *   - puntos del canal: prioridad 55 -> 46 (estaba por encima de la red y del demux/audio desde que v1.8.1 volvio a 50/54).
+ *   - cola de paquetes de video 720 -> 1200 (para los 13,7 s de audio por delante a 60 fps).
+ *   - conversor de audio que se rearma si cambian canales o frecuencia (aud_conv.c, de TwitchWii 5f7e1d9).
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -70,14 +83,17 @@
 #include "guard.h"
 #include "dlog.h"
 #include "mem2.h"
+#include "aud_conv.h"
+#include "live_buf.h"
 
 /* ------------------------------------------------------------------ audio */
-#define NBLK_MAX  192                     /* v1.8.1: 8,2 s (antes 64 = 2,7 s), los bloques van en MEM2 */
+#define NBLK_MAX  320                     /* v1.8.4: 13,7 s (v1.8.1: 192 = 8,2 s; antes 64 = 2,7 s), los bloques van en MEM2 */
 #define NBLK_MIN  64                      /* sin MEM2: como antes, desde el heap */
 #define BLKFR     2048                    /* 42.7 ms por bloque */
 #define BLKBYTES  (BLKFR * 4)
-#define START_BLK 36                      /* ~1,5 s antes de empezar (antes 20 = 0,85 s) */
-#define REBUF_BLK 47                      /* ~2 s antes de reanudar tras quedarse sin audio (antes 8 = 0,34 s) */
+#define START_BLK LB_START_BLK            /* v1.8.4: ~3 s antes de empezar (v1.8.1: 36 = 1,5 s) */
+#define REBUF_BLK LB_REBUF_BASE           /* v1.8.4: ~3 s antes de reanudar, hasta ~6 s si los cortes se repiten (v1.8.1: 47 = 2 s) */
+#define SQ_BYTES_MAX (8 * 1024 * 1024)    /* tope en bytes de la cola de segmentos comprimidos (igual que antes) */
 enum { B_FREE = 0, B_FULL, B_QUEUED };
 static int NBLK = NBLK_MIN;               /* bloques en uso (NBLK_MAX si hubo MEM2) */
 static int ring_mem2 = 0;
@@ -85,6 +101,13 @@ static short *blk[NBLK_MAX];
 static double blk_pts[NBLK_MAX];
 static volatile int blk_state[NBLK_MAX];
 static volatile int play_next = 0, voice_on = 0, starved = 0, st_starve = 0, st_rebuf = 0;
+/* v1.8.4: colchon de reanudacion adaptativo */
+static volatile int rebuf_tgt = LB_REBUF_BASE;     /* bloques a juntar antes de reanudar tras el corte actual */
+static volatile u64 starve_t0 = 0;                 /* cuando empezo el corte actual */
+static u64 last_starve_ms = 0; static int starve_streak = 0;
+static volatile int prio_boost = 0;                /* red/demux por encima del video mientras el colchon esta bajo */
+static volatile int guard_low = 0;                 /* el vigilante del hilo principal bajo las prioridades */
+#define REBUF_GIVEUP_MS 8000                       /* si el colchon no se llena en 8 s, reanudar con lo que haya */
 static int wr_blk = 0, wr_fill = 0;
 static volatile double clk_pts = 0;
 static volatile u64 clk_t0 = 0;
@@ -188,7 +211,8 @@ static void sq_clear(void) {
 }
 
 /* ------------------------------------------------------------------ cola de paquetes de video */
-#define VQ_MAX 720   /* v1.8.1: con 8 s de audio por delante el demux adelanta ~8 s de video (60 fps = ~490 paquetes) */
+#define VQ_MAX 1200  /* v1.8.4: con 13,7 s de audio por delante el demux adelanta ~13,7 s de video (60 fps = ~820 paquetes);
+                      * v1.8.1: 720 para 8 s. El tope de 5 MB de vq_bytes sigue igual. */
 static AVPacket *vq[VQ_MAX];
 static volatile int vq_r = 0, vq_w = 0, vq_bytes = 0;
 static int vq_needkey = 0;
@@ -231,16 +255,33 @@ static double anchor_pts = 0; static u64 anchor_t = 0; static int anchor_ok = 0;
 static int full_blocks(void);
 /* v1.8.1: colchon para reanudar tras quedarse sin audio. Nunca mas que lo que entra en el anillo (con el anillo chico de
    64 bloques del heap tambien se puede alcanzar) y sin esperar nada si ya no llegan datos (fin, parada). */
+static int start_target(void) {
+    return lb_start_target(NBLK);
+}
 static int rebuf_target(void) {
-    int t = REBUF_BLK;
+    int t = rebuf_tgt;
     if (t > NBLK - 4) t = NBLK - 4;
     if (t < 1) t = 1;
     return t;
 }
-static int rebuf_ready(void) {
-    if (net_eof || abort_req) return 1;
-    return full_blocks() >= rebuf_target();
+/* v1.8.4: empieza un corte por falta de audio: si el anterior fue hace menos de 30 s, se pide 1 s mas de colchon
+   (3 -> 4 -> 5 -> 6 s) para no volver a cortar enseguida. */
+static void starve_begin(void) {
+    u64 now = gettime();
+    unsigned long now_ms = (unsigned long)ticks_to_millisecs(now);
+    rebuf_tgt = lb_rebuf_target(now_ms, last_starve_ms, &starve_streak, NBLK, 30000);
+    last_starve_ms = now_ms ? now_ms : 1;
+    starve_t0 = now;
 }
+static int rebuf_ready(void) {
+    int fb = full_blocks();
+    if (net_eof || abort_req) return 1;
+    if (fb >= rebuf_target()) return 1;
+    /* v1.8.4: si en 8 s no se junta el colchon, reanudar con lo que haya (nunca quedarse mudo esperando) */
+    if (starve_t0 && lb_rebuf_giveup(fb, (unsigned long)ticks_to_millisecs(gettime() - starve_t0), REBUF_GIVEUP_MS, 0)) return 1;
+    return 0;
+}
+static void prio_adapt(void);
 static void voice_cb(s32 v) {
     int k = play_next;
     (void)v;
@@ -258,7 +299,9 @@ static void voice_cb(s32 v) {
             play_next = (k + 1) % NBLK;
             starved = 0;
         }
-    } else { if (!starved) st_starve++; starved = 1; }
+    } else {
+        if (!starved) { st_starve++; starved = 1; starve_begin(); }
+    }
 }
 
 static void voice_start(void) {
@@ -278,6 +321,7 @@ static void voice_reset(void) {
     ASND_StopVoice(0);
     for (i = 0; i < NBLK; i++) blk_state[i] = B_FREE;
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
+    starve_t0 = 0; rebuf_tgt = LB_REBUF_BASE;
 }
 
 static int full_blocks(void) {
@@ -335,7 +379,7 @@ static void go_playing(void) {
 static void push_pcm(const short *p, int frames, double pts) {
     while (frames > 0 && !abort_req) {
         if (blk_state[wr_blk] != B_FREE) {
-            if (!voice_on && !paused && full_blocks() >= START_BLK) voice_start();
+            if (!voice_on && !paused && full_blocks() >= start_target()) voice_start();
             usleep(6000); continue;
         }
         if (wr_fill == 0) { blk_pts[wr_blk] = pts; blk_peak[wr_blk] = 0; }
@@ -351,8 +395,8 @@ static void push_pcm(const short *p, int frames, double pts) {
             wr_blk = (wr_blk + 1) % NBLK;
             wr_fill = 0;
             int fb = full_blocks();
-            if (!voice_on && !paused && fb >= START_BLK) { voice_start(); go_playing(); }
-            else if (voice_on && starved && fb >= rebuf_target()) {
+            if (!voice_on && !paused && fb >= start_target()) { voice_start(); go_playing(); }
+            else if (voice_on && starved && rebuf_ready()) {
                 /* el DSP se quedo sin audio y asndlib ya no llama a voice_cb: reanudar con colchon (v1.8.1: 2 s; con
                    0,34 s el bache siguiente lo volvia a cortar). Con las interrupciones cortadas para no pisarse con voice_cb. */
                 u32 lvl = IRQ_Disable();
@@ -663,6 +707,13 @@ static void *net_thread_body(void) {
     curl_easy_setopt(nc, CURLOPT_TIMEOUT, 25L);
     curl_easy_setopt(nc, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(nc, CURLOPT_DNS_CACHE_TIMEOUT, 600L);  /* menos resoluciones DNS bloqueantes */
+    /* v1.8.4: reusar la conexion TLS entre listas y segmentos (curl ya la guarda en el handle; se deja explicito) y
+       mantenerla viva con sondas TCP para que el router/NAT no la cierre mientras se espera el proximo segmento */
+    curl_easy_setopt(nc, CURLOPT_FORBID_REUSE, 0L);
+    curl_easy_setopt(nc, CURLOPT_FRESH_CONNECT, 0L);
+    curl_easy_setopt(nc, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(nc, CURLOPT_TCP_KEEPIDLE, 20L);
+    curl_easy_setopt(nc, CURLOPT_MAXAGE_CONN, 600L);
     curl_easy_setopt(nc, CURLOPT_BUFFERSIZE, 16L * 1024);   /* recv() de IOS falla con bloques grandes por HTTP plano ("Not enough space") */
     curl_easy_setopt(nc, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(nc, CURLOPT_OPENSOCKETFUNCTION, open_sock);
@@ -781,13 +832,20 @@ static void *net_thread_body(void) {
         if (next_seq < 0 || next_seq < seq0 || next_seq > seq0 + nseg + 2) {
             /* v1.8.1: con segmentos cortos (Kick: 2 s) arrancar 5 detras del borde (~10 s de colchon; con 3 eran ~6 s,
                o sea 3-4 s reales, poco para la Wi-Fi de la Wii) */
-            int back = td >= 8 ? 2 : (td <= 4 ? 5 : 3);
-            next_seq = seq0 + (nseg > back ? nseg - back : 0);
+            /* v1.8.4: con segmentos cortos (Kick: 2 s) arrancar 8 detras del borde (~16 s; v1.8.1: 5 = ~10 s).
+               Lo que ya esta publicado se baja enseguida, asi el colchon se llena antes de empezar a sonar. */
+            int back = lb_live_back(td, nseg);
+            next_seq = seq0 + nseg - back;
+            if (next_seq < seq0) next_seq = seq0;
         }
         int got = 0, need_master = 0;
         for (i = (int)(next_seq - seq0); i < nseg && !abort_req; i++) {
             if (slow >= 3 && fallback_url[0]) break;
-            while (!abort_req && (sq_count >= 3 || sq_bytes > 8 * 1024 * 1024)) usleep(20000);
+            /* v1.8.4: en vivo se guardan mas segmentos comprimidos por delante (hasta 12 de 2 s = ~24 s, tope 8 MB igual
+               que antes): si la Wi-Fi se frena un rato, el demux sigue teniendo segmentos para llenar el audio.
+               Antes eran 3 fijos (~6 s). */
+            { int qlim = lb_seg_queue_limit(!clip_mode, td);
+              while (!abort_req && (sq_count >= qlim || sq_bytes > SQ_BYTES_MAX)) usleep(20000); }
             if (abort_req) break;
             if (seg_map[i]) {
                 resolve(base, seg_map[i], mapu, sizeof(mapu));
@@ -809,7 +867,14 @@ static void *net_thread_body(void) {
             resolve(base, seg_uri[i], segu, sizeof(segu));
             mem_t s;
             u64 ts0 = gettime();
-            if (fetch_seg(segu, &s) || (!abort_req && last_code != 403 && last_code != 401 && fetch_seg(segu, &s))) {
+            int sok = fetch_seg(segu, &s) || (!abort_req && last_code != 403 && last_code != 401 && fetch_seg(segu, &s));
+            /* v1.8.4: si fallo dos veces por red (no 401/403/404), reintentar hasta 2 veces mas con una pausa corta antes
+               de saltearlo: un segmento salteado es un corte en el audio/video. */
+            for (int rt = 0; !sok && rt < 2 && !abort_req && last_code != 403 && last_code != 401 && last_code != 404; rt++) {
+                for (int q = 0; q < 6 && !abort_req; q++) usleep(50000);
+                sok = !abort_req && fetch_seg(segu, &s);
+            }
+            if (sok) {
                 /* red lenta: si 3 segmentos seguidos tardan mas del 85% de su duracion, bajar a 160p */
                 u32 ms = ticks_to_millisecs(gettime() - ts0);
                 last_seg_ms = ms;
@@ -947,7 +1012,7 @@ static void *dmx_thread_body(void *arg) {
     AVFormatContext *fc = NULL;
     AVIOContext *io = NULL;
     AVCodecContext *ac = NULL;
-    SwrContext *swr = NULL;
+    aconv_t conv = { 0 };   /* v1.8.4: conversor que se rearma si cambian canales/frecuencia (de TwitchWii 5f7e1d9) */
     AVPacket *pk = NULL; AVFrame *fr = NULL;
     int ai = -1, vi = -1, opened = 0;
     static short outbuf[8192 * 2];
@@ -975,7 +1040,7 @@ static void *dmx_thread_body(void *arg) {
         }
         ai = -1; vi = -1;
         if (opened) {   /* reapertura: el audio puede cambiar de parametros */
-            avcodec_free_context(&ac); swr_free(&swr);
+            avcodec_free_context(&ac); aconv_free(&conv);
         }
         opened++;
         if (pstate != TP_ERROR && pstate != TP_PLAYING) { snprintf(pstatus, sizeof(pstatus), T("Llenando buffer...")); pstate = TP_BUFFERING; }
@@ -1012,17 +1077,15 @@ static void *dmx_thread_body(void *arg) {
                 if (avcodec_send_packet(ac, pk) >= 0) {
                     while (avcodec_receive_frame(ac, fr) == 0) {
                         double pts = fr->best_effort_timestamp != AV_NOPTS_VALUE ? fr->best_effort_timestamp * av_q2d(st->time_base) : a_next;
-                        if (!swr) {
-                            AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-                            if (swr_alloc_set_opts2(&swr, &stereo, AV_SAMPLE_FMT_S16, 48000, &fr->ch_layout, fr->format, fr->sample_rate, 0, NULL) < 0 || swr_init(swr) < 0) {
-                                snprintf(perr, sizeof(perr), T("No se pudo convertir el audio.")); swr_free(&swr); break;
-                            }
-                        }
-                        uint8_t *o[1] = { (uint8_t *)outbuf };
-                        int n = swr_convert(swr, o, 8192, (const uint8_t **)fr->extended_data, fr->nb_samples);
-                        if (n > 0) {
+                        /* v1.8.4: el audio puede pasar de estereo a mono (o de frecuencia) en un empalme; antes el conversor
+                           quedaba armado para el primer formato y swr_convert leia un plano que no existia (cuelgue).
+                           aconv_begin revisa cada cuadro y rearma el conversor si cambio; los cuadros invalidos se saltan. */
+                        int n = aconv_begin(&conv, fr);
+                        if (n < 0) { if (a_next < 0) snprintf(perr, sizeof(perr), T("No se pudo convertir el audio.")); continue; }
+                        if (conv.rebuilt) dlog("audio: conversor para %d Hz, %d canal(es), formato %d", fr->sample_rate, fr->ch_layout.nb_channels, fr->format);
+                        while (!abort_req && (n = aconv_next(&conv, fr, outbuf, 8192)) > 0) {
                             push_pcm(outbuf, n, pts);
-                            a_next = pts + n / 48000.0;
+                            pts += n / 48000.0; a_next = pts;
                         }
                     }
                 }
@@ -1048,7 +1111,7 @@ static void *dmx_thread_body(void *arg) {
 out:
     av_frame_free(&fr); av_packet_free(&pk);
     avcodec_free_context(&ac);
-    swr_free(&swr);
+    aconv_free(&conv);
     if (fc) avformat_close_input(&fc);
     if (io) { av_freep(&io->buffer); avio_context_free(&io); }
     return NULL;
@@ -1164,6 +1227,28 @@ static void *vid_thread(void *arg) { vid_thread_body(arg); vid_done = 1; return 
 
 /* ================================================================== hilo principal */
 static void wd_tick(void);
+
+/* v1.8.4: prioridades adaptativas. En la Wii real el H.264 de 360p ocupa casi toda la CPU; con la red (50) y el
+ * demux/audio (54) por debajo del video (56) la descarga y el audio solo corren cuando el video espera, y si el colchon
+ * baja se corta el sonido. Subirlos siempre por encima del video ya se probo en v1.8.1 y el H.264 no arrancaba.
+ * Ahora: prioridades normales mientras el colchon esta sano; si baja de ~4 s (o se corto el audio) red 58 / demux 57
+ * pasan por encima del video hasta que vuelve a ~7 s. Asi el arranque sigue igual y los baches se recuperan antes. */
+#define PRIO_NET_BOOST 58
+#define PRIO_DMX_BOOST 57
+static void prio_apply(void) {
+    int boost = prio_boost && !guard_low;
+    if (guard_low) return;   /* el vigilante decide mientras el hilo principal esta trabado */
+    if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, boost ? PRIO_NET_BOOST : PRIO_NET);
+    if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, boost ? PRIO_DMX_BOOST : PRIO_DMX);
+}
+static void prio_adapt(void) {
+    int playing = pstate == TP_PLAYING && voice_on && !paused && has_audio && !clip_mode;
+    int d = lb_boost_decision(prio_boost, playing, full_blocks(), starved, net_done || dmx_done);
+    if (d < 0) return;
+    prio_boost = d;
+    prio_apply();
+    dlog("player: prioridades %s (audio %d/%d blq%s)", d ? "red/demux por encima del video" : "normales", full_blocks(), NBLK, starved ? ", sin audio" : "");
+}
 /* v1.6: medicion de tirones (se registra cada 10 s en log.txt como "TIRONES"):
  *   gap   = tiempo entre dos cuadros nuevos mostrados mayor a 1,5 veces la duracion del cuadro (se nota como tiron)
  *   skip  = cuadros listos que se descartaron sin mostrar porque ya venia uno mas nuevo
@@ -1292,6 +1377,7 @@ static void wd_restart(const char *why) {
 
 static void wd_tick(void) {
     u64 now = gettime();
+    prio_adapt();   /* v1.8.4 */
     if (wd_phase == 1) {
         /* esperar que los 3 hilos terminen (abort_req) sin congelar la pantalla */
         u32 backoff = restart_streak <= 1 ? 500 : (restart_streak >= 8 ? 15000 : 2000 * (restart_streak - 1));
@@ -1312,10 +1398,10 @@ static void wd_tick(void) {
     if (ticks_to_millisecs(now - wd_log_t) >= 10000) {
         char ml[160];
         wd_log_t = now; mem_line(ml, sizeof(ml));
-        dlog("estado %d %s | %s | %.1f fps mostrados %d decod %d desc %d | segs %d/%d fallos, ultimo %u ms seq %lld | colas seg %d (%d KB) vq %d (%d KB) audio %d/%d blq%s reanud %d | red %lld KB | renov %d baja %d reinicios %d | %s",
+        dlog("estado %d %s | %s | %.1f fps mostrados %d decod %d desc %d | segs %d/%d fallos, ultimo %u ms seq %lld | colas seg %d (%d KB) vq %d (%d KB) audio %d/%d blq%s reanud %d colchon %d blq boost %d | red %lld KB | renov %d baja %d reinicios %d | %s",
              pstate, pstate == TP_ERROR ? perr : "", variant_info, fps_val, nshown, nframes, ndropped,
              n_seg_ok, n_seg_fail, (unsigned)last_seg_ms, cur_seq, sq_count, sq_bytes >> 10, vq_count(), vq_bytes >> 10,
-             full_blocks(), NBLK, starved ? T(" SIN AUDIO") : "", st_rebuf, net_bytes >> 10, n_refresh, n_downgrade, n_restart, ml);
+             full_blocks(), NBLK, starved ? T(" SIN AUDIO") : "", st_rebuf, rebuf_tgt, prio_boost, net_bytes >> 10, n_refresh, n_downgrade, n_restart, ml);
         { static int said = 0; if (n_sock_kill != said) { said = n_sock_kill; dlog("sockets cortados por el vigilante: %d", n_sock_kill); } }
     }
     {   /* pedido HTTP sin recibir nada en 12 s, o que supera su timeout: socket colgado en IOS
@@ -1376,16 +1462,14 @@ static void wd_tick(void) {
 /* llamado por el vigilante del hilo principal (guard.c) desde su propio hilo.
    1 = bajar la prioridad de red/demux/video por debajo de la UI (64); 0 = restaurar; 3 = cortar sockets. */
 void tp_guard(int level) {
-    static int low = 0;
-    if (level >= 1 && !low) {
-        low = 1;
+    if (level >= 1 && !guard_low) {
+        guard_low = 1;
         if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, 44);
         if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, 42);
         if (th_vid != LWP_THREAD_NULL && !vid_done) LWP_SetThreadPriority(th_vid, 40);
-    } else if (level == 0 && low) {
-        low = 0;
-        if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, PRIO_NET);
-        if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, PRIO_DMX);
+    } else if (level == 0 && guard_low) {
+        guard_low = 0;
+        prio_apply();
         if (th_vid != LWP_THREAD_NULL && !vid_done) LWP_SetThreadPriority(th_vid, PRIO_VID);
     }
     if (level >= 3) kill_socks("hilo principal trabado");
@@ -1397,6 +1481,7 @@ void tp_guard_info(char *o, int n) {
 
 static int start_threads(void) {
     net_done = dmx_done = vid_done = 0;
+    prio_boost = 0;
     if (LWP_CreateThread(&th_net, net_thread, NULL, NULL, 128 * 1024, PRIO_NET) < 0) { th_net = LWP_THREAD_NULL; net_done = dmx_done = vid_done = 1; return 0; }
     if (LWP_CreateThread(&th_dmx, dmx_thread, NULL, NULL, 256 * 1024, PRIO_DMX) < 0) { th_dmx = LWP_THREAD_NULL; dmx_done = vid_done = 1; abort_req = 1; return 0; }
     /* v1.8.1: principal 64 > video 56 > puntos 55 > demux/audio 54 > red 50 > chat 48 > avisos 40 > miniaturas 30 */
@@ -1481,8 +1566,9 @@ int tp_play(const char *url, int vmode) {
 #endif
     {
         char h[96]; dlog_host(purl, h, sizeof(h));
-        dlog("player: play %s (limite %dp, renovable %d, modo %d, audio %d blq = %.1f s en %s)", h, lim_h, refresh_api[0] != 0, vmode,
-             NBLK, NBLK * BLKFR / 48000.0, ring_mem2 ? "MEM2" : "heap");
+        dlog("player: play %s (limite %dp, renovable %d, modo %d, audio %d blq = %.1f s en %s, arranque %d blq)", h, lim_h, refresh_api[0] != 0, vmode,
+             NBLK, NBLK * BLKFR / 48000.0, ring_mem2 ? "MEM2" : "heap", start_target());
+        last_starve_ms = 0; starve_streak = 0;
         wait_pic = 1; wait_t = gettime();
     }
     pstate = TP_CONNECTING;
@@ -1504,7 +1590,7 @@ const char *tp_status(void) {
     case TP_BUFFERING: {
         if (paused) return T("En pausa");
         int fb = full_blocks();
-        snprintf(s, sizeof(s), T("Cargando %d%%"), has_audio ? (fb * 100 / START_BLK > 99 ? 99 : fb * 100 / START_BLK) : 50);
+        snprintf(s, sizeof(s), T("Cargando %d%%"), has_audio ? (fb * 100 / start_target() > 99 ? 99 : fb * 100 / start_target()) : 50);
         return s; }
     case TP_PLAYING:
         if (has_video && cur_vmode != VM_AUDIO && last_show_t && ticks_to_millisecs(gettime() - last_show_t) > 3000) return T("Esperando video...");
