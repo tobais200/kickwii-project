@@ -637,7 +637,7 @@ void emote_prewarm(void) {
 }
 void thumbs_boost(int on) {
     boosted = on ? 1 : 0;
-    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 57 : 30);   /* v1.8.1: 57 (antes 58): sobre el video (56), bajo audio 58 / red 59 */
+    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 57 : 30);   /* v1.8.1: 57 (antes 58): sobre el video (56); v1.8.4: con el colchon sano demux/audio 54 y red 50 quedan debajo, con el colchon bajo suben a 57 / 58 */
 }
 int thumbs_shutdown(void) {
     w_quit = 1;

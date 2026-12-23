@@ -203,6 +203,13 @@ static seg_t *sq_pop(void) {
     LWP_MutexUnlock(mtx);
     return s;
 }
+/* v1.8.4 (nota del tester): esperar antes de encolar 'add' bytes hasta que entren sin pasar SQ_BYTES_MAX (8 MB).
+ * Antes se esperaba solo mientras sq_bytes > SQ_BYTES_MAX, asi que el proximo segmento podia pasar el tope en hasta un
+ * segmento (~9,7 MB). Si la cola esta vacia se deja entrar igual: un unico segmento mas grande que el tope no puede
+ * quedar esperando para siempre (nadie lo consumiria). */
+static void sq_wait_room(int add) {
+    while (!abort_req && sq_count > 0 && sq_bytes + add > SQ_BYTES_MAX) usleep(20000);
+}
 static void sq_clear(void) {
     seg_t *s;
     while ((s = sq_pop())) { free(s->d); free(s); }
@@ -845,7 +852,8 @@ static void *net_thread_body(void) {
                que antes): si la Wi-Fi se frena un rato, el demux sigue teniendo segmentos para llenar el audio.
                Antes eran 3 fijos (~6 s). */
             { int qlim = lb_seg_queue_limit(!clip_mode, td);
-              while (!abort_req && (sq_count >= qlim || sq_bytes > SQ_BYTES_MAX)) usleep(20000); }
+              while (!abort_req && sq_count >= qlim) usleep(20000); }
+            /* v1.8.4: el tope de 8 MB se controla ya con el tamano en la mano, justo antes de encolar (sq_wait_room). */
             if (abort_req) break;
             if (seg_map[i]) {
                 resolve(base, seg_map[i], mapu, sizeof(mapu));
@@ -856,6 +864,8 @@ static void *net_thread_body(void) {
                     if (last_init && last_init_n == (int)im.n && !memcmp(last_init, im.d, im.n)) {
                         free(im.d);                          /* mismo init con otra URL (token renovado): seguir igual */
                     } else {
+                        sq_wait_room((int)im.n);
+                        if (abort_req) { free(im.d); break; }
                         if (last_init) sq_push(NULL, 0);     /* init distinto (anuncio o cambio de calidad): reabrir demuxer */
                         free(last_init);
                         last_init = malloc(im.n); last_init_n = (int)im.n;
@@ -886,6 +896,8 @@ static void *net_thread_body(void) {
                     if (o + 188 >= s.n) { free(s.d); snprintf(perr, sizeof(perr), T("El segmento no es MPEG-TS.")); free(m.d); goto fail; }
                     memmove(s.d, s.d + o, s.n - o); s.n -= o;
                 }
+                sq_wait_room((int)s.n);
+                if (abort_req) { free(s.d); break; }
                 sq_push(s.d, (int)s.n);
                 got++; n_seg_ok++; seg_streak = 0;
                 last_seg_t = gettime(); cur_seq = seq0 + i;
@@ -1485,6 +1497,8 @@ static int start_threads(void) {
     if (LWP_CreateThread(&th_net, net_thread, NULL, NULL, 128 * 1024, PRIO_NET) < 0) { th_net = LWP_THREAD_NULL; net_done = dmx_done = vid_done = 1; return 0; }
     if (LWP_CreateThread(&th_dmx, dmx_thread, NULL, NULL, 256 * 1024, PRIO_DMX) < 0) { th_dmx = LWP_THREAD_NULL; dmx_done = vid_done = 1; abort_req = 1; return 0; }
     /* v1.8.1: principal 64 > video 56 > puntos 55 > demux/audio 54 > red 50 > chat 48 > avisos 40 > miniaturas 30 */
+    /* v1.8.4: principal 64 > video 56 > demux/audio 54 > red 50 > chat 48 > puntos 46 > avisos 40 > miniaturas 30;
+       con el colchon de audio bajo: red 58 > demux/audio 57 > video 56 (miniaturas 57 solo con el selector de emotes abierto) */
     if (LWP_CreateThread(&th_vid, vid_thread, NULL, NULL, 256 * 1024, PRIO_VID) < 0) { th_vid = LWP_THREAD_NULL; vid_done = 1; abort_req = 1; return 0; }
     return 1;
 }
