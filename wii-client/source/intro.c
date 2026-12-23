@@ -22,6 +22,7 @@
 #include "gfx.h"
 #include "tv.h"
 #include "dlog.h"
+#include "wii_home.h"
 #include "intro_music_kwad.h"
 #include "intro_logo_kwa.h"
 
@@ -106,6 +107,14 @@ static void music_start(void) {
 /* llamar de vez en cuando: libera la voz cuando la musica termino */
 void intro_music_tick(void) {
     if (music_on && ticks_to_millisecs(gettime() - music_t0) > (u32)music_ms + 500) intro_music_stop();
+}
+
+/* v1.8.3: el menu HOME calla la musica y despues sigue donde estaba */
+void intro_music_pause(int on) {
+    static u64 pt = 0;
+    if (!music_on) { pt = 0; return; }
+    if (on && !pt) { pt = gettime(); ASND_PauseVoice(VOICE_INTRO, 1); }
+    else if (!on && pt) { music_t0 += gettime() - pt; pt = 0; ASND_PauseVoice(VOICE_INTRO, 0); }
 }
 
 static float clampf(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }

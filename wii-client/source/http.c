@@ -18,6 +18,7 @@
 
 #include "cacert_pem.h"
 #include "tv.h"
+#include "wii_home.h"
 
 #define SH_MAX_RESP (2 * 1024 * 1024)
 
@@ -47,7 +48,10 @@ static int sh_progress_cb(void *c, curl_off_t a, curl_off_t b, curl_off_t d, cur
     ui_busy_tick();
     /* v1.6: el HOME que corta un pedido de red no se perdia solo el pedido: in_poll() ya consumio el flanco y el bucle
      * principal nunca lo veia (hacia falta apretar HOME otra vez). Se deja anotado para que salga. */
-    if (in_poll() & WPAD_BUTTON_HOME) { in_home_latch = 1; return 1; }
+    /* v1.8.3: HOME abre el menu HOME (el pedido sigue al cerrarlo); cancelar un pedido es con B */
+    u32 bt = in_poll();
+    if (bt & WPAD_BUTTON_HOME) { in_home_latch = 1; return 1; }
+    if (bt & WPAD_BUTTON_B) return 1;
     return 0;
 }
 
@@ -141,7 +145,7 @@ static int request_impl(const char *method, const char *url, const char *const *
     curl_easy_cleanup(curl);
     curl_slist_free_all(hl);
     if (r->res != CURLE_OK) {
-        if (r->res == CURLE_ABORTED_BY_CALLBACK) snprintf(r->err, sizeof(r->err), T("Cancelado (HOME)."));
+        if (r->res == CURLE_ABORTED_BY_CALLBACK) snprintf(r->err, sizeof(r->err), "%s", home_txt_cancelled());
         else snprintf(r->err, sizeof(r->err), "curl %d: %s. %s", r->res, curl_easy_strerror(r->res), errbuf);
     }
     return r->res;
