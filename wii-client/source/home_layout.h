@@ -43,8 +43,21 @@ static inline int home_nav(int f, unsigned d, unsigned up, unsigned down, unsign
         [F_ON] = { F_MINUS, F_RECON, F_ON, F_OFF },         [F_OFF] = { F_PLUS, F_RECON, F_ON, F_OFF },
         [F_RECON] = { F_ON, F_BACK, F_RECON, F_RECON },     [F_BACK] = { F_RECON, F_BACK, F_BACK, F_BACK },
         [F_YES] = { F_YES, F_YES, F_YES, F_NO },            [F_NO] = { F_NO, F_NO, F_YES, F_NO } };
-    if (f < 0 || f >= F_N) return f;
+    if (f < 0 || f >= F_N) return F_MENU;   /* ningun boton con el foco (p. ej. -1): la cruz arranca desde "Menu de Wii" */
     return to[f][d & up ? 0 : d & down ? 1 : d & left ? 2 : 3];
+}
+
+/* v1.8.5: Arriba desde "Homebrew Channel" vuelve al boton de arriba que tenia el foco antes ("Menu de Wii" o "Reiniciar").
+ * top = el ultimo de esos dos que tuvo el foco; al abrir el menu, o al subir desde la barra de abajo, es "Menu de Wii". */
+static inline int home_nav_top(int f, unsigned d, int top, unsigned up, unsigned down, unsigned left) {
+    if (f < 0 || f >= F_N) return F_MENU;
+    if (f == F_HBC && (d & up) && (top == F_MENU || top == F_RESET)) return top;
+    return home_nav(f, d, up, down, left);
+}
+static inline int home_remember_top(int top, int prev, int now) {
+    if (now == F_MENU || now == F_RESET) return now;          /* cruz izquierda/derecha o puntero sobre uno de los dos */
+    if (now == F_HBC && prev == F_REMOTE) return F_MENU;      /* se subio desde la barra de abajo */
+    return top == F_RESET ? F_RESET : F_MENU;                 /* incluye now < 0: ningun boton, se conserva */
 }
 
 /* "Si" en la pregunta: que salida corresponde al boton que la abrio */

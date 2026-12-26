@@ -3906,18 +3906,12 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
     if (to_menu) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
     if (to_hbc) {
         /* v1.8.5: canal WAD -> Homebrew Channel instalado (LULZ, OHBC, JODI, HAXX). Si no hay ninguno, al menu de la Wii. */
+        /* el log y la SD/USB ya estan cerrados aca, asi que no se anota nada mas (la eleccion ya quedo en el log antes de cerrar) */
         s32 wi = WII_Initialize();
-        dlog("salida: WII_Initialize %d", (int)wi);
-        dlog_flush(1);
         if (wi >= 0) {
-            for (int i = 0; i < HOME_HBC_TITLES; i++) {
-                u64 tid = home_hbc_title(i);
-                s32 e = WII_LaunchTitle(tid);
-                dlog("salida: WII_LaunchTitle %c%c%c%c -> %d", (char)(tid >> 24), (char)(tid >> 16), (char)(tid >> 8), (char)tid, (int)e);
-            }
+            for (int i = 0; i < HOME_HBC_TITLES; i++)
+                WII_LaunchTitle(home_hbc_title(i));    /* si sale bien no vuelve */
         }
-        dlog("salida: no hay Homebrew Channel instalado; al menu de la Wii");
-        dlog_flush(1);
         /* sin menu de la Wii instalado (Dolphin) la llamada directa falla: ahi se sale con exit(), como "Menu de Wii" */
         u32 tmd = 0;
         if (ES_GetStoredTMDSize(0x0000000100000002ULL, &tmd) >= 0 && tmd > 0) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
