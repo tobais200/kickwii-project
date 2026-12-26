@@ -12,7 +12,8 @@
 
 #include <gctypes.h>
 
-enum { HOME_EXIT_NONE = 0, HOME_EXIT_MENU, HOME_EXIT_RESET };
+/* HOME_EXIT_* en home_layout.h (v1.8.5: HOME_EXIT_HBC = volver al Homebrew Channel) */
+#include "home_layout.h"
 
 void home_cfg_load(void);        /* vibracion / sonido guardados (efectos.txt) */
 void home_first_run(void);       /* datos de guardado (banner.bin en la NAND o save.dat en SD/USB), solo si todavia no existen */

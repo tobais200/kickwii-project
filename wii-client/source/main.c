@@ -24,6 +24,8 @@
 #include <curl/curl.h>
 #include "tv.h"
 #include "wii_home.h"
+#include <ogc/wiilaunch.h>   /* v1.8.5: WII_Initialize / WII_LaunchTitle para volver al Homebrew Channel desde el canal WAD */
+#include <ogc/es.h>
 #include "wii_fx.h"
 #include "guard.h"
 #include "dlog.h"
@@ -3851,7 +3853,13 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
     if (home_exit_mode() == HOME_EXIT_RESET) { soft_reset(); goto restart; }
     u64 ex0 = gettime();
     #define EXSTEP(n) dlog("salida: %s (%u ms)", n, (unsigned)ticks_to_millisecs(gettime() - ex0))
-    int to_menu = 0;
+    int to_menu = 0, to_hbc = 0;
+    if (home_exit_mode() == HOME_EXIT_HBC) {
+        /* v1.8.5: "Homebrew Channel" del menu HOME. Con el stub de recarga (abierta desde el HBC) exit() vuelve al mismo
+         * Homebrew Channel que la abrio. Sin stub (canal WAD) se lanza el Homebrew Channel instalado despues de cerrar todo. */
+        to_hbc = !home_hbc_stub((const volatile unsigned int *)0x80001800);
+        dlog("salida: Homebrew Channel (stub %d) -> %s", !to_hbc, to_hbc ? "lanzar el canal instalado" : "exit al stub");
+    }
     if (home_exit_mode() == HOME_EXIT_MENU) {
         /* sin menu de la Wii instalado (Dolphin) SYS_RETURNTOMENU falla y deja todo a medio cerrar: ahi se sale como siempre */
         const volatile u32 *stub = (const volatile u32 *)0x80001800;
@@ -3896,5 +3904,23 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
     /* v1.8.3: "Menu de Wii" va al menu de la Wii tambien desde el Homebrew Channel (hay stub en 0x80001800: se llama directo).
      * En el canal (WAD, sin stub) exit() ya hace SYS_RETURNTOMENU. Ajustes > Salir si vuelve al Homebrew Channel. */
     if (to_menu) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+    if (to_hbc) {
+        /* v1.8.5: canal WAD -> Homebrew Channel instalado (LULZ, OHBC, JODI, HAXX). Si no hay ninguno, al menu de la Wii. */
+        s32 wi = WII_Initialize();
+        dlog("salida: WII_Initialize %d", (int)wi);
+        dlog_flush(1);
+        if (wi >= 0) {
+            for (int i = 0; i < HOME_HBC_TITLES; i++) {
+                u64 tid = home_hbc_title(i);
+                s32 e = WII_LaunchTitle(tid);
+                dlog("salida: WII_LaunchTitle %c%c%c%c -> %d", (char)(tid >> 24), (char)(tid >> 16), (char)(tid >> 8), (char)tid, (int)e);
+            }
+        }
+        dlog("salida: no hay Homebrew Channel instalado; al menu de la Wii");
+        dlog_flush(1);
+        /* sin menu de la Wii instalado (Dolphin) la llamada directa falla: ahi se sale con exit(), como "Menu de Wii" */
+        u32 tmd = 0;
+        if (ES_GetStoredTMDSize(0x0000000100000002ULL, &tmd) >= 0 && tmd > 0) SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+    }
     return 0;
 }
