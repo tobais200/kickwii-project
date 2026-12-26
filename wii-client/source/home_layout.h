@@ -75,7 +75,7 @@ static inline int home_hbc_stub(const volatile unsigned int *w) {
     return 0;
 }
 
-/* v1.8.6: la pantalla de datos de guardado ("Creating a save file...") solo aparece en el canal WAD instalado.
+/* v1.8.5: la pantalla de datos de guardado ("Creating a save file...") solo aparece en el canal WAD instalado.
  * Es el canal WAD si no hay stub de recarga del Homebrew Channel (abierta desde el HBC siempre lo hay) y el titulo
  * en ejecucion es el propio (ES_GetTitleID == own, KCKW). Un .dol suelto (Dolphin) no tiene stub pero ES_GetTitleID
  * falla o da otro titulo, asi que tampoco la muestra.

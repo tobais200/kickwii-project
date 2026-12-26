@@ -275,7 +275,7 @@ static void save_text(int cx, int cy, const char *s, int maxw, int rewrap) {
     for (int i = 0; i < n; i++) text(cx, cy + (2 * i - n + 1) * 31 / 2, ln[i], 3, maxw, 0, LV(0xFAFAFC));
 }
 #define NO_NAND "sin nand"       /* marca en save.dat: la NAND fallo, no volver a mostrar la pantalla cada vez */
-/* v1.8.6: solo se llega aca en el canal WAD. banner.bin en la NAND (se ve en Gestion de datos); si la NAND falla: save.dat en SD/USB */
+/* v1.8.5: solo se llega aca en el canal WAD. banner.bin en la NAND (se ve en Gestion de datos); si la NAND falla: save.dat en SD/USB */
 static int save_create(void) {
     char line[96], back[96]; int nand = nandfs_dir()[0] != 0;
     if (nand) {
@@ -289,7 +289,7 @@ static int save_create(void) {
 }
 void home_first_run(void) {
     char msg[320], line[160];
-    {   /* v1.8.6: la pantalla de datos de guardado solo en el canal WAD; desde el Homebrew Channel (o un .dol) se sigue directo */
+    {   /* v1.8.5: la pantalla de datos de guardado solo en el canal WAD; desde el Homebrew Channel (o un .dol) se sigue directo */
         u64 tid = 0;
         s32 es = ES_GetTitleID(&tid);
         int stub = home_hbc_stub((const volatile unsigned int *)0x80001800);

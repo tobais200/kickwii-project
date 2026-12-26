@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host tests (ASan/UBSan) for KickWii v1.8.6: the save data screen only in the WAD channel (home_save_screen_wad).
+# Host tests (ASan/UBSan) for KickWii v1.8.5: the save data screen only in the WAD channel (home_save_screen_wad).
 cd "$(dirname "$0")" || exit 1
 SRC=../../source
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"

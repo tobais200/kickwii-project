@@ -1,6 +1,6 @@
 /*
  * wii_home.h - pantallas de sistema al estilo de la Wii (v1.8.3), iguales en KickWii y TwitchWii:
- *   - "datos de guardado": solo en el canal WAD (v1.8.6), la primera vez que se abre crea los datos de guardado (banner.bin en la NAND; si la NAND falla, save.dat en SD/USB) y lo avisa.
+ *   - "datos de guardado": solo en el canal WAD (v1.8.5), la primera vez que se abre crea los datos de guardado (banner.bin en la NAND; si la NAND falla, save.dat en SD/USB) y lo avisa.
  *     Desde el Homebrew Channel (o un .dol) no se muestra;
  *   - menu HOME: se abre con el boton HOME en cualquier pantalla (tambien mirando un directo, un VOD o un clip).
  *

@@ -1,4 +1,4 @@
-/* test-save-wad.c - pruebas en PC (ASan/UBSan) de KickWii v1.8.6: la pantalla de datos de guardado solo en el canal WAD
+/* test-save-wad.c - pruebas en PC (ASan/UBSan) de KickWii v1.8.5: la pantalla de datos de guardado solo en el canal WAD
  * (home_save_screen_wad en home_layout.h, la misma funcion que usa home_first_run en wii_home.c).
  * Combina la deteccion del stub del Homebrew Channel (home_hbc_stub) con ES_GetTitleID y el titulo leido. */
 #include <stdio.h>
