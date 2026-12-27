@@ -2815,7 +2815,18 @@ static const char *const about_parts[] = {
     "Imagen de carga (intro y banner del canal): la eligi\xc3\xb3 el usuario (wordmark KICK pixelado sobre negro).",
     NULL };
 static char help_buf[6144], about_buf[4096];
-static const char *help_text(void) { tr_join(help_buf, sizeof(help_buf), help_parts); return help_buf; }
+static const char *help_text(void) {
+    /* v1.8.5: fuera del canal WAD no hay menu HOME: la ayuda dice "HOME: salir.", como antes */
+    const char *parts[sizeof(help_parts) / sizeof(help_parts[0])];
+    int i, n = (int)(sizeof(help_parts) / sizeof(help_parts[0]));
+    for (i = 0; i < n; i++) {
+        parts[i] = help_parts[i];
+        if (parts[i] && !home_menu_enabled() && strstr(parts[i], "HOME: men\xc3\xba HOME."))
+            parts[i] = "Viendo un directo: B vuelve al canal, Izq/Der volumen, A muestra la barra, + cambia pantalla completa/chat, -: seguir, 2: suscribirse.  HOME: salir.\n";
+    }
+    tr_join(help_buf, sizeof(help_buf), parts);
+    return help_buf;
+}
 static const char *about_text(void) {
     int n = snprintf(about_buf, sizeof(about_buf), "KickWii " TV_VERSION);
     tr_join(about_buf + n, sizeof(about_buf) - n, about_parts);

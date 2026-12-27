@@ -19,6 +19,7 @@
 void home_cfg_load(void);        /* vibracion / sonido guardados (efectos.txt) */
 void home_first_run(void);       /* datos de guardado (banner.bin en la NAND o, si falla, save.dat en SD/USB), solo en el canal WAD y si todavia no existen */
 u32  home_menu_open(void);       /* la llama in_poll(): 0 = se cerro y se sigue; WPAD_BUTTON_HOME = salir / reiniciar */
+int  home_menu_enabled(void);    /* v1.8.5: 1 solo en el canal WAD instalado (KCKW); desde el HBC o un .dol el menu HOME no se abre y HOME sale como antes */
 int  home_exit_mode(void);       /* HOME_EXIT_* elegido en el menu */
 void home_exit_clear(void);      /* el reinicio ya empezo: HOME vuelve a abrir el menu */
 int  home_take_closed(void);     /* 1 una sola vez despues de cerrar el menu: main redibuja todo */

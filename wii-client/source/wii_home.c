@@ -216,6 +216,20 @@ static void slab(int x, int y, int w, int h, int on, int hot, int down, const ch
 /* ------------------------------------------------------------------ configuracion y estado */
 static int exit_mode = HOME_EXIT_NONE, menu_on = 0, closed_flag = 0;
 
+/* v1.8.5: el menu HOME solo se abre en el canal WAD instalado. Desde el Homebrew Channel o un .dol suelto (el zip),
+ * HOME sale directo como antes de que existiera el menu. Misma deteccion que la pantalla de guardado. */
+int home_menu_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        u64 tid = 0;
+        s32 es = ES_GetTitleID(&tid);
+        int stub = home_hbc_stub((const volatile unsigned int *)0x80001800);
+        cached = home_save_screen_wad(stub, (int)es, tid, TV_TITLE_ID);
+        dlog("menu HOME: %s (stub HBC %d, es %d, titulo %08x-%08x)", cached ? "canal WAD, se abre con HOME" : "no es el canal WAD, HOME sale directo",
+             stub, (int)es, (unsigned)(tid >> 32), (unsigned)tid);
+    }
+    return cached;
+}
 int  home_exit_mode(void) { return exit_mode; }
 void home_exit_clear(void) { exit_mode = HOME_EXIT_NONE; }
 int  home_take_closed(void) { int c = closed_flag; closed_flag = 0; return c; }
