@@ -69,6 +69,98 @@ int social_toggle_favorite(const char*slug){char n[48];if(!canonical(slug,n,size
  if(!ok){nfavs=old;memcpy(favorites,backup,sizeof(backup));if(f)remove(tmp);snprintf(status_text,sizeof(status_text),T("No se guardó el favorito: revisá la SD/USB"));return 0;}
  snprintf(status_text,sizeof(status_text),T("Favorito SD/USB actualizado. NO cambia tu cuenta Kick."));return 1;
 }
+
+/* ---- Historial de canales vistos recientemente (v1.8.6, SD/USB/NAND) ---- */
+#define RECENTS_MAX 15
+static char rec_slugs[RECENTS_MAX][48], rec_names[RECENTS_MAX][64];
+static int nrecs = 0, recs_loaded = 0;
+static FILE *rec_open(void) {
+    char d[3][96], p[128];
+    int nd = fav_dirs(d, 0);
+    for (int i = 0; i < nd; i++) for (int b = 0; b < 2; b++) {
+        snprintf(p, sizeof(p), "%srecientes.txt%s", d[i], b ? ".bak" : "");
+        FILE *f = fopen(p, "rb");
+        if (f) return f;
+    }
+    return NULL;
+}
+static void recents_load(void) {
+    if (recs_loaded) return;
+    recs_loaded = 1; nrecs = 0;
+    FILE *f = rec_open();
+    if (!f) return;
+    char line[256], slug[48];
+    while (fgets(line, sizeof(line), f)) {
+        if (!strchr(line, '\n') && !feof(f)) { int c; while ((c = fgetc(f)) != EOF && c != '\n'); continue; }
+        line[strcspn(line, "\r\n")] = 0;
+        char *tab = strchr(line, '\t');
+        const char *disp = NULL;
+        if (tab) { *tab = 0; disp = tab + 1; }
+        if (nrecs >= RECENTS_MAX || !canonical(line, slug, sizeof(slug))) continue;
+        int dup = 0;
+        for (int i = 0; i < nrecs; i++) if (!strcasecmp(rec_slugs[i], slug)) { dup = 1; break; }
+        if (dup) continue;
+        snprintf(rec_slugs[nrecs], 48, "%s", slug);
+        snprintf(rec_names[nrecs], 64, "%s", (disp && disp[0]) ? disp : slug);
+        nrecs++;
+    }
+    fclose(f);
+}
+static void recents_save(void) {
+    char d[3][96], fn[128], tmp[128], bak[128];
+    if (fav_dirs(d, 1) < 1) return;
+    snprintf(fn, sizeof(fn), "%srecientes.txt", d[0]);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", fn);
+    snprintf(bak, sizeof(bak), "%s.bak", fn);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    int ok = 1;
+    for (int i = 0; i < nrecs; i++) if (fprintf(f, "%s\t%s\n", rec_slugs[i], rec_names[i]) < 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    if (ok) {
+        remove(bak);
+        int had = rename(fn, bak) == 0;
+        if (rename(tmp, fn) != 0) { if (had) rename(bak, fn); remove(tmp); }
+        else if (had) remove(bak);
+    } else remove(tmp);
+}
+void social_recent_add(const char *slug, const char *name) {
+    char n[48];
+    if (!canonical(slug, n, sizeof(n))) return;
+    recents_load();
+    int idx = -1;
+    for (int i = 0; i < nrecs; i++) if (!strcasecmp(rec_slugs[i], n)) { idx = i; break; }
+    if (idx >= 0) {
+        if (idx > 0) {
+            memmove(rec_slugs[1], rec_slugs[0], (size_t)idx * 48);
+            memmove(rec_names[1], rec_names[0], (size_t)idx * 64);
+        }
+    } else {
+        int move = nrecs < RECENTS_MAX ? nrecs : RECENTS_MAX - 1;
+        if (move > 0) {
+            memmove(rec_slugs[1], rec_slugs[0], (size_t)move * 48);
+            memmove(rec_names[1], rec_names[0], (size_t)move * 64);
+        }
+        if (nrecs < RECENTS_MAX) nrecs++;
+    }
+    snprintf(rec_slugs[0], 48, "%s", n);
+    snprintf(rec_names[0], 64, "%s", (name && name[0]) ? name : n);
+    recents_save();
+}
+int social_recents(char (*slugs)[48], char (*names)[64], int max) {
+    recents_load();
+    int n = nrecs < max ? nrecs : max;
+    for (int i = 0; i < n; i++) {
+        if (slugs) snprintf(slugs[i], 48, "%s", rec_slugs[i]);
+        if (names) snprintf(names[i], 64, "%s", rec_names[i]);
+    }
+    return n;
+}
+void social_recents_clear(void) {
+    recs_loaded = 1; nrecs = 0;
+    recents_save();
+}
+
 #else
 static char cached_slug[48],cached_login[64];static int followed=-1;static time_t last_query;
 static int digits(const char*s){if(!s||!*s)return 0;for(;*s;s++)if(!isdigit((unsigned char)*s))return 0;return 1;}

@@ -49,6 +49,7 @@ void k_lang_default_from_ui(void) {
 int  k_nlangs = sizeof(k_langs) / sizeof(k_langs[0]);
 _Static_assert(sizeof(k_langs) == sizeof(k_lang_native), "language tables must match");
 int  k_show_mature = 0;
+int k_chat_font = 0;
 int  k_last_mock = 0;
 char k_notice[200] = "";
 const char *pm_name(int i) {
@@ -137,6 +138,7 @@ void cfg_load(void) {
         for (i = 0; i < k_nlangs; i++) if (!strcmp(b, k_langs[i])) k_lang = i;
     }
     if (sh_cfg_read("filtro.txt", b, sizeof(b))) k_show_mature = !strcmp(b, "mostrar-todo");
+    if (sh_cfg_read("chat-letra.txt", b, sizeof(b))) k_chat_font = !strcmp(b, "grande") ? 2 : !strcmp(b, "mediana") ? 1 : 0;
 }
 void cfg_save(void) {
     if (k_play_mode < 0 || k_play_mode >= PM_N) k_play_mode = PM_PROXY;
@@ -149,6 +151,7 @@ void cfg_save(void) {
     sh_cfg_write("idioma.txt", k_langs[k_lang]);
     if (ui_lang_explicit) sh_cfg_write("idioma-interfaz.txt", lang_code(ui_lang));
     sh_cfg_write("filtro.txt", k_show_mature ? "mostrar-todo" : "ocultar-18-y-apuestas");
+    sh_cfg_write("chat-letra.txt", k_chat_font == 2 ? "grande" : k_chat_font == 1 ? "mediana" : "pequena");
 }
 
 /* ------------------------------------------------------------------ HTTP */

@@ -17,7 +17,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.8.5"
+#define TV_VERSION "1.8.6"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) KickWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/KickWii/"
 #define TV_APP_NAME    "KickWii"
@@ -41,6 +41,7 @@ char *strip_html(const char *html);
 typedef struct { int x, y, valid, virt, idle; u32 held; } in_ptr_t;
 extern in_ptr_t in_ptr;
 void input_init(void);
+void input_shutdown(void);
 u32  in_poll(void);
 void in_flush(void);                 /* tras una carga bloqueante: ignorar botones hasta soltarlos */
 int  in_plus_edge(u32 d);            /* + fresco, confirmado ~90 ms despues; se cancela si llega A */
@@ -48,6 +49,7 @@ void in_plus_cancel(void);           /* clips/VOD: no dejar un + pendiente cambi
 int  in_minus_edge(u32 d);           /* - con la misma ventana de 90 ms y cancelacion por A */
 void in_minus_cancel(void);
 int  in_key(void);
+void in_flush_keys(void);
 void in_inject_key(int k);
 void in_inject_btn(u32 b);
 void in_set_ptr(int x, int y, int valid);
@@ -202,7 +204,8 @@ const char *k_lang_name(int i);   /* stream-language filter name */
 void k_lang_default_from_ui(void);
 extern int ui_lang_explicit;
 extern int  k_nlangs;
-extern int  k_show_mature;      /* 0 = ocultar +18 y apuestas (por defecto) */
+extern int  k_show_mature;
+extern int  k_chat_font;        /* 0 = pequena, 1 = mediana, 2 = grande */      /* 0 = ocultar +18 y apuestas (por defecto) */
 extern int  k_last_mock;        /* la ultima lista vino con datos DEMO */
 extern char k_notice[200];
 void cfg_load(void);

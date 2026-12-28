@@ -642,6 +642,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
     kbl("keyboard open (canvas %d)", SCR_W);
 #endif
     if (!kb_snap) kb_snap = KB_MEM2_ALLOC((u32)(SCR_MAX_W * SCR_H * sizeof(u32)), 32);
+    in_flush_keys();
     if (in_poll() & WPAD_BUTTON_HOME) ui_quit = 1;   /* descarta el flanco del boton que abrio el teclado (antes: 2 cuadros de espera = ~33 ms) */
     while (SYS_MainLoop() && done < 0 && !ui_quit) {
         u32 d = in_poll();
@@ -661,7 +662,7 @@ int sui_text_input_ex(const char *title, const char *hint, char *buf, int max,co
             if (key == 13) done = 1;
             else if (key == 27) done = 0;
             else if (key == 8) kb_back(buf, &len);
-            else if (key >= 32 && key < 127) {
+            else if ((key >= 32 && key < 127) || (key >= 0xA0 && key <= 0xFF)) {
                 int kch = key;
                 if (accent) { int m = kb_accent_apply(kch, shift); if (m) { kch = m; accent = 0; } }
                 kb_char(buf, max, &len, kch);

@@ -29,13 +29,13 @@ INCLUDES	:=
 # options for code generation
 #---------------------------------------------------------------------------------
 
-CFLAGS	= -g -O2 -Wall $(EXTRA_CFLAGS) $(MACHDEP) $(INCLUDE)
+CFLAGS	= -g -Os -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall $(EXTRA_CFLAGS) $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS)
 
 # Path stays correct when this Makefile is re-invoked from build/.
 # Custom script (rvl + libogc_common) places ff_tx_tab_* in MEM2 NOLOAD.
 # Passing -T suppresses the specs default, so kickwii.ld includes rvl.ld.
-LDFLAGS	=	-g $(MACHDEP) -Wl,--wrap=mkdir,--wrap=_rename_r -Wl,-Map,$(notdir $@).map -T$(KICKWII_MKDIR)ld/kickwii.ld $(EXTRA_LDFLAGS)
+LDFLAGS	=	-g $(MACHDEP) -Wl,--gc-sections -Wl,--wrap=mkdir,--wrap=_rename_r -Wl,-Map,$(notdir $@).map -T$(KICKWII_MKDIR)ld/kickwii.ld $(EXTRA_LDFLAGS)
 
 
 #---------------------------------------------------------------------------------
@@ -122,6 +122,9 @@ run:
 else
 
 DEPENDS	:=	$(OFILES:.o=.d)
+
+# Keep -O2 on hot video/audio/graphics files for smooth playback
+tvplayer.o gfx.o aud_conv.o image_decode.o live_buf.o: CFLAGS += -O2
 
 #---------------------------------------------------------------------------------
 # main targets

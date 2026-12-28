@@ -154,7 +154,10 @@ int chat_rich(const void *fp, int x, int y, int maxw, const tchat_t *m, u32 name
         t[nt++] = (tok_t){ m->text + pos, k - pos, sub_w(f, m->text + pos, k - pos), 0, NULL, NULL, textcol };
         pos = k;
     }
-    int lh = any ? LH_EMO : LH_TXT, ty = any ? 3 : 0, cx = 0, line = 0;
+    /* v1.8.6: alto de linea segun la fuente (chat Mediano/Grande), nunca menor que LH_TXT */
+    int base_lh = f->line_h > LH_TXT ? f->line_h : LH_TXT;
+    int lh = any ? (base_lh > LH_EMO ? base_lh : LH_EMO) : base_lh;
+    int ty = any && lh > f->line_h ? (lh - f->line_h) / 2 : 0, cx = 0, line = 0;
     rich_w = 0;
     for (i = 0; i < nt; i++) {
         tok_t *k = &t[i];

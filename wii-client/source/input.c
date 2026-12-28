@@ -39,6 +39,10 @@ void input_init(void) {
     WPAD_SetVRes(WPAD_CHAN_ALL, 640, 480);
     PAD_Init();
     kb_ok = KEYBOARD_Init(NULL) >= 0;
+    if (kb_ok) KEYBOARD_FlushEvents();
+}
+void input_shutdown(void) {
+    if (kb_ok) { KEYBOARD_Deinit(); kb_ok = 0; }
 }
 
 static void push_key(int k) {
@@ -352,10 +356,10 @@ u32 in_poll_raw(void) {
         while (KEYBOARD_GetEvent(&ev) > 0) {
             if (ev.type != KEYBOARD_PRESSED) continue;
             int s = ev.symbol;
-            if (s == 0x08 || s == 0x7F) s = 8;
-            else if (s == 0x0D || s == 0x0A) s = 13;
-            else if (s == 0x1B) s = 27;
-            else if (s < 32 || s > 126) continue;
+            if (s == KS_BackSpace || s == KS_Delete || s == 0x08 || s == 0x7F) s = 8;
+            else if (s == KS_Return || s == KS_KP_Enter || s == 0x0D || s == 0x0A) s = 13;
+            else if (s == KS_Escape || s == 0x1B) s = 27;
+            else if ((s < 32 || s > 126) && (s < 0xA0 || s > 0xFF)) continue;
             push_key(s);
         }
     }
@@ -377,4 +381,8 @@ int in_key(void) {
     int k = keyq[kq_head];
     kq_head = (kq_head + 1) % 64;
     return k;
+}
+void in_flush_keys(void) {
+    kq_head = kq_tail = 0;
+    if (kb_ok) KEYBOARD_FlushEvents();
 }

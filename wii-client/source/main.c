@@ -24,6 +24,7 @@
 #include <curl/curl.h>
 #include "tv.h"
 #include "wii_home.h"
+#include "updater.h"
 #include <ogc/wiilaunch.h>   /* v1.8.5: WII_Initialize / WII_LaunchTitle para volver al Homebrew Channel desde el canal WAD */
 #include <ogc/es.h>
 #include "wii_fx.h"
@@ -364,7 +365,13 @@ static void warm_watch_images(void) {
     }while(ticks_to_millisecs(gettime()-start)<8000);
     LOG("image prefetch: %d/%d ready",ready,n);at_block=0;sui_busy_end();thumbs_pause(1);
 }
+#define RECON_MAX 4
+static int recon_tries = 0, recon_active = 0;
+static u64 recon_next_t = 0;
+static void recon_reset(void) { recon_tries = 0; recon_active = 0; recon_next_t = 0; }
+
 static void start_watch(void) {
+    recon_reset();
     kc_pause(1);
     warm_watch_images();
     chat_arm_replay(0, NULL, 0);   /* directo: chat en vivo, no repeticion */
@@ -382,6 +389,7 @@ static void start_watch(void) {
     if (watch_chat_started) chat_start(&pinfo);
     watching_clip = 0; watching_vod = 0;
     points_set_channel(pinfo.slug);   /* v1.8: puntos del canal y recompensas diarias (solo con Cuenta TV; hilo propio, primer pedido a los ~4 s) */
+    social_recent_add(pinfo.slug, pinfo.name);
     playing = 1;
     screen = SCR_WATCH;
     osd_t = gettime();
@@ -389,7 +397,7 @@ static void start_watch(void) {
     dlog("ver canal %s (%s)", pinfo.slug, k_server[0] ? "servidor LAN" : "directo");
 }
 
-static void stop_watch(void) { points_stop(); chat_stop();tp_stop(); playing = 0; thumbs_pause(0); kc_pause(0); }
+static void stop_watch(void) { recon_reset(); points_stop(); chat_stop();tp_stop(); playing = 0; thumbs_pause(0); kc_pause(0); }
 
 /* ---------------------------------------------------------------- clips del canal (v1.2, solo lectura) */
 static kcliplist_t clips;
@@ -481,6 +489,8 @@ static void start_clip(int i) {
     tp_play_clip(pl, c->duration);
     free(pl);
     chat_arm_replay(0, NULL, 0);
+    recon_reset();
+    social_recent_add(pinfo.slug, pinfo.name);
     watching_clip = 1; watch_details = 0; watch_chat_started = 0; media_pts0 = -1;
     playing = 1;
     screen = SCR_WATCH;
@@ -536,6 +546,8 @@ static void start_vod(int i) {
 #ifdef POLL_DEMO
     { char nc[8]; if (sh_cfg_read("vod-sin-chat.txt", nc, sizeof(nc)) && nc[0]) chat_arm_replay(vods.cid ? vods.cid : pinfo.channel_id, "2020-01-01 00:00:00", v->duration); }   /* prueba: VOD sin chat guardado */
 #endif
+    recon_reset();
+    social_recent_add(pinfo.slug, pinfo.name);
     watch_details = k_chat_on; watch_chat_started = watch_details;
     if (watch_chat_started) chat_start(&pinfo);
     playing = 1;
@@ -602,7 +614,7 @@ static void wordmark(int x, int y) {
  * En vivo, Seguidos), destacado a pantalla completa con imagen fija que se funde a negro,
  * filas de tarjetas anchas con borde verde al elegir y barra de ayuda abajo.
  * Los botones hacen exactamente lo mismo que en la v1.3; solo cambia el dibujo. */
-enum { TB_NONE = 0, TB_HOME, TB_SEARCH, TB_SETTINGS, TB_BROWSE, TB_ACCOUNT, TB_LIVE, TB_FOLLOW };
+enum { TB_NONE = 0, TB_HOME, TB_SEARCH, TB_SETTINGS, TB_BROWSE, TB_ACCOUNT, TB_LIVE, TB_FOLLOW, TB_RECENTS };
 enum { NV_SEARCH = 0, NV_HOME, NV_CATS, NV_LIVE, NV_FOLLOW, NV_N };
 static int nav_focus = -1;
 static const int nav_tb[NV_N] = { TB_SEARCH, TB_HOME, TB_BROWSE, TB_LIVE, TB_FOLLOW };
@@ -662,7 +674,17 @@ static int topbar(void) {
         gfx_icon(IC_MENU, mx + 16, ay + 16, 14, hov ? C_TEXT : C_DIM);
         if (ui_click(mx, ay, 32, 32)) act = TB_SETTINGS;
     }
-    tb_hot = ui_hover(8, 6, 110, 36) || ui_hover(px, py, tot + 8, ph) || ui_hover(ax - 38, ay, 70, 32);
+    int rx_btn = ax - 76;
+    if (rx_btn > px + tot + 12) {
+        int hov = ui_hover(rx_btn, ay, 32, 32);
+        u32 rc = hov ? C_ACCENT : C_DIM;
+        gfx_circle(rx_btn + 16, ay + 16, 15, hov ? 0x2F3238 : 0x000000, hov ? 255 : 160);
+        gfx_ring(rx_btn + 16, ay + 16, 8, 2, rc, 255);
+        gfx_rect(rx_btn + 15, ay + 11, 2, 6, rc);
+        gfx_rect(rx_btn + 15, ay + 16, 5, 2, rc);
+        if (ui_click(rx_btn, ay, 32, 32)) act = TB_RECENTS;
+    }
+    tb_hot = ui_hover(8, 6, 110, 36) || ui_hover(px, py, tot + 8, ph) || ui_hover(ax - 76, ay, 108, 32);
     return act;
 }
 
@@ -845,12 +867,16 @@ static void demo_notice(void) {
 /* desplazamiento suave hacia un objetivo */
 static int ease(int *v, int t) { int o = *v; *v += (t - *v) / 3; if (abs(t - *v) < 3) *v = t; return o != *v; }
 
-enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_SETTINGS, HA_STRIP, HA_STRIPALL, HA_EVENT };
+enum { HA_NONE = 0, HA_OPEN, HA_MORE, HA_LANG, HA_REFRESH, HA_CAT, HA_SETTINGS, HA_STRIP, HA_STRIPALL, HA_EVENT, HA_RECENT };
 static int h_act = HA_NONE, h_arg = 0;
 
 /* ---------------------------------------------------------------- Inicio: destacado + filas */
 static int home_srow = 0;   /* fila a la que sigue el scroll (el puntero mueve el foco, no el scroll) */
-static int home_row = 0, hcat = 0, hsc[2 + NEV + NSTRIP], hsc_t[2 + NEV + NSTRIP], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2 eventos, 3.. tiras por categoria */
+#define HROW_REC   2
+#define HROW_EV0   3
+#define HROW_ST0   (3 + NEV)
+#define HROW_TOT   (3 + NEV + NSTRIP)
+static int home_row = 0, hcat = 0, hrec = 0, hsc[HROW_TOT], hsc_t[HROW_TOT], hv = 0, hv_t = 0;   /* filas: 0 directos, 1 categorias, 2 recientes, 3 eventos, 4.. tiras */
 static int home_anim = 0;   /* 1 mientras algo se desliza: redibujar */
 /* interfaz nueva: puntero en el borde de una fila -> desplazarla (Inicio categorias, Seguidos); flechita si hay mas */
 static void row_edge(int *t, int y, int h, int content, int view) {
@@ -874,15 +900,19 @@ static void row_edge(int *t, int y, int h, int content, int view) {
 #define HEV_IH (HEV_CW * 10 / 21)          /* alto de la imagen de la tarjeta en vivo (~2,1:1) */
 #define HEV_INFO 62                        /* texto debajo de la imagen en vivo / margen para la etiqueta de fechas */
 #define HEV_CH (HEV_IH + HEV_INFO)
-#define HEV_Y(j) (HROW1_Y + HCAT_CH + 56 + (j) * (HEV_CH + 30))
+#define HREC_CW (gfx_widescreen() ? 156 : 142)
+#define HREC_CH 52
+#define HREC_Y  (HROW1_Y + HCAT_CH + 52)
+static int home_nrec(void) { return active_category.id ? 0 : social_recents(NULL, NULL, 15); }
+#define HEV_Y(j) ((home_nrec() > 0 ? (HREC_Y + HREC_CH + 46) : (HROW1_Y + HCAT_CH + 56)) + (j) * (HEV_CH + 30))
 #define HSTRIP_Y(k) (HEV_Y(home_nev()) + (k) * 140)
 /* filas validas del Inicio */
 static int home_nev(void) { if (active_category.id || ev_state <= 0) return 0; return ev_n; }   /* sin pedir o sin especiales: no hay fila */
 static int home_nstrips(void) { return active_category.id ? 0 : (ncats < NSTRIP ? ncats : NSTRIP); }
-static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; if (r < 2 + NEV) return r >= 2 && r - 2 < home_nev(); return r - 2 - NEV < home_nstrips(); }
-static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < 2 + NEV + NSTRIP && !home_row_ok(n)) n += dir; return n >= 0 && n < 2 + NEV + NSTRIP ? n : r; }
+static int home_row_ok(int r) { if (r == 0) return 1; if (r == 1) return !active_category.id && ncats > 0; if (r == HROW_REC) return home_nrec() > 0; if (r < HROW_ST0) return r >= HROW_EV0 && r - HROW_EV0 < home_nev(); return r - HROW_ST0 < home_nstrips(); }
+static int home_row_step(int r, int dir) { int n = r + dir; while (n >= 0 && n < HROW_TOT && !home_row_ok(n)) n += dir; return n >= 0 && n < HROW_TOT ? n : r; }
 /* abajo de cada fila (sin escalar) para que quede entera a la vista al enfocarla */
-static int home_row_bottom(int r) { if (r == 0) return HROW0_Y + HROW_CH + 22; if (r == 1) return HROW1_Y + HCAT_CH + 4; if (r < 2 + NEV) return HEV_Y(r - 2) + HEV_CH + 22; return HSTRIP_Y(r - 2 - NEV) + HROW_CH + 22; }
+static int home_row_bottom(int r) { if (r == 0) return HROW0_Y + HROW_CH + 22; if (r == 1) return HROW1_Y + HCAT_CH + 4; if (r == HROW_REC) return HREC_Y + HREC_CH + 10; if (r < HROW_ST0) return HEV_Y(r - HROW_EV0) + HEV_CH + 22; return HSTRIP_Y(r - HROW_ST0) + HROW_CH + 22; }
 /* "En 3 d" / "En 5 h" hasta el inicio de un evento (con el reloj de la Wii ya sincronizado por HTTPS); si no, la fecha */
 static void fmt_until(const char *start, char *o, int sz) {
     int Y, M, D, h, m, s;
@@ -1129,8 +1159,9 @@ static void draw_home(void) {
     if (!home_row_ok(home_srow)) home_srow = 0;
     if (home_srow) { hv_t = home_row_bottom(home_srow) + 6 - (SCR_H - 26); if (hv_t < 0) hv_t = 0; }
     /* v1.5: la fila elegida nunca deja su titulo bajo la barra de arriba (la de Eventos es mas alta que la pantalla libre) */
-    if (home_srow >= 2 && home_srow < 2 + NEV) { int tmax = HEV_Y(home_srow - 2) - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
-    else if (home_srow >= 2 + NEV) { int tmax = HSTRIP_Y(home_srow - 2 - NEV) - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
+    if (home_srow == HROW_REC) { int tmax = HREC_Y - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
+    else if (home_srow >= HROW_EV0 && home_srow < HROW_ST0) { int tmax = HEV_Y(home_srow - HROW_EV0) - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
+    else if (home_srow >= HROW_ST0) { int tmax = HSTRIP_Y(home_srow - HROW_ST0) - 30 - 50; if (hv_t > tmax) hv_t = tmax < 0 ? 0 : tmax; }
     home_anim = ease(&hv, hv_t);
     int oy = -hv;
     if (f && 62 + oy > 44) { int lw = live_badge(16, 62 + oy); view_badge(16 + lw + 6, 62 + oy, f->viewers); }
@@ -1223,13 +1254,58 @@ static void draw_home(void) {
             row_edge(&hsc_t[1], y, ch, n * (cw + HROW_GAP) + 16, view);
         }
     }
-    /* tira de eventos especiales (debajo de Categorias); se pide cuando su lugar entra en pantalla */
+    /* fila 2: canales recientes (v1.8.6) */
+    {
+        char rslugs[15][48], rnames[15][64];
+        int nr = active_category.id ? 0 : social_recents(rslugs, rnames, 15);
+        int y = HREC_Y + oy, cw = HREC_CW, ch = HREC_CH, view = W - MX;
+        int pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
+        if (nr > 0 && y < SCR_H - 26 && y + ch > 44) {
+            if (hrec >= nr) hrec = nr - 1;
+            gfx_clip(0, 44, W, SCR_H - 26 - 44);
+            row_title(MX, y - 24, T("Recientes"), "");
+            int fx = hrec * (cw + HROW_GAP);
+            if (fx < hsc_t[HROW_REC]) hsc_t[HROW_REC] = fx;
+            if (fx + cw > hsc_t[HROW_REC] + view - 16) hsc_t[HROW_REC] = fx + cw - view + 16;
+            if (hsc_t[HROW_REC] < 0) hsc_t[HROW_REC] = 0;
+            home_anim |= ease(&hsc[HROW_REC], hsc_t[HROW_REC]);
+            for (i = 0; i < nr; i++) {
+                int x = MX + i * (cw + HROW_GAP) - hsc[HROW_REC];
+                if (x + cw < 0 || x > W) continue;
+                int foc = home_row == HROW_REC && i == hrec && !in_ptr.valid && nav_focus < 0;
+                int hov = ui_hover(x, y, cw, ch) && pin;
+                const kstream_t *ls = NULL;
+                for (int j = 0; j < live.n; j++) if (!strcasecmp(live.v[j].slug, rslugs[i])) { ls = &live.v[j]; break; }
+                gfx_rrect(x, y, cw, ch, 8, hov || foc ? C_PANEL2 : C_PANEL, 255);
+                if (ls) {
+                    avatar(ls, ls->avatar, x + 8, y + 10, 32, 0);
+                    gfx_circle(x + 36, y + 38, 4, C_ACCENT, 255);
+                } else {
+                    gfx_circle(x + 24, y + 26, 16, 0x2F3238, 255);
+                    gfx_icon(IC_USER, x + 24, y + 26, 16, C_DIM);
+                }
+                /* v1.8.6: medir antes de dibujar; un nombre largo nunca pasa de x + cw - 4 */
+                if (gfx_text_w(&font_small, rnames[i]) > cw - 54) gfx_text_fit(&font_small, x + 46, y + 9, rnames[i], foc || hov ? C_TEXT : C_DIM, cw - 54);
+                else text_bold(&font_small, x + 46, y + 9, rnames[i], foc || hov ? C_TEXT : C_DIM);
+                char sub[64];
+                if (ls) { char vc[24]; fmt_count(ls->viewers, vc, sizeof(vc)); snprintf(sub, sizeof(sub), "%s · %s", T("EN VIVO"), vc); }
+                else snprintf(sub, sizeof(sub), "@%s", rslugs[i]);
+                gfx_text_fit(&font_small, x + 46, y + 27, sub, ls ? C_ACCENT : C_FAINT, cw - 54);
+                if (foc || hov) gfx_rframe(x - 3, y - 3, cw + 6, ch + 6, 10, 3, C_ACCENT, 255);
+                if (hov && pin) { hrec = i; home_row = HROW_REC; }
+                if (pin && ui_click(x, y, cw, ch)) { h_act = HA_RECENT; h_arg = i; }
+            }
+            gfx_noclip();
+            row_edge(&hsc_t[HROW_REC], y, ch, nr * (cw + HROW_GAP) + 16, view);
+        }
+    }
+    /* tira de eventos especiales (debajo de Categorias/Recientes); se pide cuando su lugar entra en pantalla */
     /* (tambien en cuanto se baja a Categorias, para que la fila ya este cuando se sigue bajando) */
     if (ev_state == 0 && !ev_want && !active_category.id && (HEV_Y(0) + oy < SCR_H - 26 - 20 || home_row >= 1 || home_srow >= 1)) ev_want = 1;
     {
         int j, ne = home_nev(), ch = HEV_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         for (j = 0; j < ne; j++) {
-            int y = HEV_Y(j) + oy, r = 2 + j, kind = ev_state > 0 ? ev_kind[j] : EVK_NONE;
+            int y = HEV_Y(j) + oy, r = HROW_EV0 + j, kind = ev_state > 0 ? ev_kind[j] : EVK_NONE;
             if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
             int cw = kind == EVK_FEAT ? HROW_CW : HEV_CW, n = ev_items(j);
             /* ancho de cada tarjeta (en vivo HEV_CW, proximo HEV_UW) y su x acumulada */
@@ -1282,7 +1358,7 @@ static void draw_home(void) {
     {
         int k, ns = home_nstrips(), cw = HROW_CW, ch = HROW_CH, view = W - MX, pin = in_ptr.y >= 44 && in_ptr.y < SCR_H - 26;
         for (k = 0; k < ns; k++) {
-            int y = HSTRIP_Y(k) + oy, r = 2 + NEV + k;
+            int y = HSTRIP_Y(k) + oy, r = HROW_ST0 + k;
             if (y > SCR_H - 26 || y + ch + 20 < 44) continue;
             if (strcmp(hstrip_name[k], cats[k])) { klist_clear(&hstrip[k]); hstrip_state[k] = 0; hstrip_sel[k] = 0; }
             if (hstrip_state[k] == 0 && strip_want < 0 && y < SCR_H - 26 - 20 && (!hstrip_next[k] || gettime() >= hstrip_next[k])) strip_want = k;
@@ -2431,7 +2507,14 @@ static void draw_points_fs(void) {
         if (bx >= left) { pts_claim_btn(bx, by, cw, h); gfx_video_mask_rect(bx, by, cw, h); }
     }
 }
+static const Font *chat_font_ptr(void) {
+    if (k_chat_font == 2) return &font_bold;
+    if (k_chat_font == 1) return &font_body;
+    return &font_small;
+}
 static void draw_chat_panel(void) {
+    const Font *cf = chat_font_ptr();
+    int clh = cf->line_h + (k_chat_font == 2 ? 2 : 0);
     static tchat_t msgs[24] KW_MEM2_BSS("chat_draw");   /* ~41 KB: en MEM2 */
     int n = chat_get(msgs, 24), i, k;
     int bot = SCR_H - BAND_H;
@@ -2481,8 +2564,8 @@ static void draw_chat_panel(void) {
         if (msgs[i].sys) snprintf(buf, sizeof(buf), "%s", msgs[i].text);
         else snprintf(buf, sizeof(buf), "%s: %s", msgs[i].name, msgs[i].text);
         char **ln = NULL; int nl = 0, hgt;
-        if (rich) hgt = chat_rich(&font_small, CHAT_X + 10, 0, CHAT_W - 20, &msgs[i], msgs[i].color, C_TEXT, 0) + 5;
-        else { nl = ui_wrap(&font_small, buf, CHAT_W - 20, &ln); hgt = nl * 15 + 5; }
+        if (rich) hgt = chat_rich(cf, CHAT_X + 10, 0, CHAT_W - 20, &msgs[i], msgs[i].color, C_TEXT, 0) + 5;
+        else { nl = ui_wrap(cf, buf, CHAT_W - 20, &ln); hgt = nl * clh + 5; }
         if (y - hgt < lim) { for (k = 0; k < nl; k++) free(ln[k]); free(ln); break; }
         y -= hgt;
         int mine = me[0] && !msgs[i].sys && !strcasecmp(msgs[i].name, me);
@@ -2491,14 +2574,14 @@ static void draw_chat_panel(void) {
             gfx_rect(CHAT_X + 4, y - 1, CHAT_W - 8, hgt - 1, mine ? 0x173A12 : 0x3A2C0E);
             gfx_rect(CHAT_X + 4, y - 1, 3, hgt - 1, mine ? C_ACCENT : C_WARN);
         }
-        if (rich) { chat_rich(&font_small, CHAT_X + 10, y, CHAT_W - 20, &msgs[i], msgs[i].color, C_TEXT, 1); continue; }
+        if (rich) { chat_rich(cf, CHAT_X + 10, y, CHAT_W - 20, &msgs[i], msgs[i].color, C_TEXT, 1); continue; }
         for (k = 0; k < nl; k++) {
-            int yy = y + k * 15;
-            if (msgs[i].sys) gfx_text(&font_small, CHAT_X + 10, yy, ln[k], msgs[i].color ? msgs[i].color : C_FAINT);
+            int yy = y + k * clh;
+            if (msgs[i].sys) gfx_text(cf, CHAT_X + 10, yy, ln[k], msgs[i].color ? msgs[i].color : C_FAINT);
             else if (k == 0 && nl_name && !strncmp(ln[k], msgs[i].name, nl_name)) {
-                text_bold(&font_small, CHAT_X + 10, yy, msgs[i].name, msgs[i].color);
-                gfx_text(&font_small, CHAT_X + 11 + gfx_text_w(&font_small, msgs[i].name), yy, ln[k] + nl_name, C_TEXT);
-            } else gfx_text(&font_small, CHAT_X + 10, yy, ln[k], C_TEXT);
+                text_bold(cf, CHAT_X + 10, yy, msgs[i].name, msgs[i].color);
+                gfx_text(cf, CHAT_X + 11 + gfx_text_w(cf, msgs[i].name), yy, ln[k] + nl_name, C_TEXT);
+            } else gfx_text(cf, CHAT_X + 10, yy, ln[k], C_TEXT);
         }
         for (k = 0; k < nl; k++) free(ln[k]);
         free(ln);
@@ -2630,7 +2713,7 @@ static unsigned band_sig(void) {
     h = sig_i(h, media); h = sig_i(h, tp_paused()); h = sig_i(h, tp_state()); h = sig_i(h, tp_volume());
     h = sig_i(h, kseek_drag); h = sig_i(h, kvol_drag); h = sig_i(h, (long)(tp_fps() + 0.5));
     h = sig_s(h, tp_status()); h = sig_s(h, k_server[0] ? pm_name(k_play_mode) : tp_mode_text());
-    if (tp_state() == TP_ERROR) h = sig_s(h, tp_error());
+    if (tp_state() == TP_ERROR) { h = sig_s(h, tp_error()); h = sig_i(h, recon_active * 16 + recon_tries); }
     h = sig_i(h, k_last_mock && k_server_ok);
     return h;
 }
@@ -2717,7 +2800,12 @@ static int watch_frame(int input, int pmoved) {
             else if (tp_state() != TP_ERROR) { if (tp_paused()) { gfx_icon(IC_PAUSE, cx, 230, 30, C_DIM); gfx_text_c(&font_small, cx, 262, tp_status(), C_DIM); }
                 else if (tp_state() == TP_ENDED) { gfx_icon(IC_PLAY, cx, 230, 30, C_DIM); text_bold(&font_bold, cx - gfx_text_w(&font_bold, tp_status()) / 2, 256, tp_status(), C_TEXT); }   /* fin: sin spinner */
                 else draw_wait_pill(chatm); }   /* interfaz nueva: indicador bien visible aunque no haya miniatura */
-            else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
+            else if (recon_active && recon_tries > 0) {
+                char rmsg[128];
+                snprintf(rmsg, sizeof(rmsg), T("Reconectando... (%d/%d) - B: cancelar"), recon_tries, RECON_MAX);
+                gfx_rrect(cx - 190, 224, 380, 38, 8, C_PANEL, 235);
+                gfx_text_c(&font_bold, cx, 234, rmsg, C_ACCENT);
+            } else gfx_text_c(&font_small, cx, 240, tp_error(), C_TEXT);
         }
         if (!chatm) pts_bw = 0;   /* v1.8: el boton de la columna del chat ya no esta */
         if (osd) { if (chatm) draw_info_strip(); else { draw_info_card(); draw_points_fs(); } }
@@ -2887,11 +2975,72 @@ static void language_settings(void) {
     }
 }
 
+
+static const char *chat_font_choice(int m) {
+    static const char *const c[] = { "Peque\xc3\xb1" "a", "Mediana", "Grande" };
+    if (m < 0 || m > 2) m = 0;
+    return T(c[m]);
+}
+static void chat_font_settings(void) {
+    int choice = k_chat_font;
+    char *items[3] = { (char *)chat_font_choice(0), (char *)chat_font_choice(1), (char *)chat_font_choice(2) };
+    u32 r = sui_list(T("Tama\xc3\xb1o de letra del chat"), T("A: aplicar   B: volver"), items, 3, &choice);
+    if (r == WPAD_BUTTON_HOME) { quit = 1; return; }
+    if (r != WPAD_BUTTON_A) return;
+    k_chat_font = choice;
+    cfg_save();
+}
+static void open_recent_idx(int idx) {
+    char slugs[15][48], names[15][64];
+    int n = social_recents(slugs, names, 15);
+    if (idx < 0 || idx >= n) return;
+    for (int j = 0; j < live.n; j++) {
+        if (!strcasecmp(live.v[j].slug, slugs[idx])) {
+            kstream_t r = live.v[j];
+            open_channel(&r, r.slug);
+            return;
+        }
+    }
+    open_channel(NULL, slugs[idx]);
+}
+static void recents_screen(void) {
+    char slugs[15][48], names[15][64];
+    int n = social_recents(slugs, names, 15);
+    if (!n) {
+        ui_toast(T("Todav\xc3\xada no viste ning\xc3\xban canal."));
+        return;
+    }
+    char labels[16][128];
+    char *items[16];
+    for (int i = 0; i < n; i++) {
+        int is_live = 0;
+        for (int j = 0; j < live.n; j++) if (!strcasecmp(live.v[j].slug, slugs[i])) { is_live = 1; break; }
+        if (is_live) snprintf(labels[i], 128, "%s\n%s · @%s", names[i], T("EN VIVO"), slugs[i]);
+        else snprintf(labels[i], 128, "%s\n@%s", names[i], slugs[i]);
+        items[i] = labels[i];
+    }
+    snprintf(labels[n], 128, "%s", T("Borrar historial"));
+    items[n] = labels[n];
+    int ch = 0;
+    u32 r = sui_list(T("Recientes"), T("A: elegir   B: volver"), items, n + 1, &ch);
+    if (r == WPAD_BUTTON_HOME) { quit = 1; return; }
+    if (r != WPAD_BUTTON_A) return;
+    if (ch == n) {
+        if (sui_confirm(T("Recientes"), T("\xc2\xbfBorrar el historial de canales recientes?"))) {
+            social_recents_clear();
+            hrec = 0;
+            ui_toast(T("Historial borrado."));
+        }
+        return;
+    }
+    open_recent_idx(ch);
+}
+
 static void settings(void) {
     int sel_i = 0;
     while (!quit) {
-        char it[11][160];
-        char *items[11];
+        char it[13][160];
+        char *items[13];
         int i;
         snprintf(it[0], 160, T("Servidor companion\n%s"), k_server[0] ? k_server : T("ninguno: miniaturas directas (si Kick permite)"));
         snprintf(it[1], 160, T("Modo de video\n%s"), k_server[0] ? pm_name(k_play_mode) : T("Directo (sin servidor, 360p HTTPS)"));
@@ -2904,14 +3053,21 @@ static void settings(void) {
         snprintf(it[8], 160, "%s\n%s", display_title(), display_choice(gfx_aspect_mode()));
         snprintf(it[9],160,T("Cuenta / Iniciar sesi\xc3\xb3n\n%s"),auth_status());
         snprintf(it[10],160,"%s\n%s",T("Idioma de la interfaz"),lang_native_name(ui_lang));
+        snprintf(it[11],160,"%s\n%s",T("Tama\xc3\xb1o de letra del chat"),chat_font_choice(k_chat_font));
+        if (updater_found_ver()[0]) snprintf(it[12],160,"%s\n" "%s",T("Buscar actualizaciones"),updater_found_ver());
+        else snprintf(it[12],160,"%s\nv%s",T("Buscar actualizaciones"),TV_VERSION);
         items[0]=it[10];
         items[1]=it[8];
-        for (i=0;i<8;i++)items[i+2]=it[i];
-        items[10]=it[9];
-        u32 r = sui_list(T("Ajustes"), T("A: elegir   B: volver"), items, 11, &sel_i);
+        items[2]=it[11];
+        items[3]=it[12];
+        for (i=0;i<8;i++)items[i+4]=it[i];
+        items[12]=it[9];
+        u32 r = sui_list(T("Ajustes"), T("A: elegir   B: volver"), items, 13, &sel_i);
         if (r == WPAD_BUTTON_HOME) { quit = 1; return; }
         if (r != WPAD_BUTTON_A) return;
-        switch (sel_i==0?10:sel_i==10?9:sel_i==1?8:sel_i-2) {
+        switch (sel_i==0?10:sel_i==1?8:sel_i==2?11:sel_i==3?12:sel_i==12?9:sel_i-4) {
+        case 11: chat_font_settings(); break;
+        case 12: if (updater_screen()) { quit = 1; return; } break;
         case 10: language_settings(); break;
         case 9: chat_stop();if(auth_has_session())account_screen();else{auth_screen();if(auth_ready())account_screen();}thumbs_pause(0);break;
         case 8: display_settings(); break;
@@ -3196,7 +3352,7 @@ static void events_apply(klist_t nw, int r) {
     if (!home_row_ok(home_row)) { int n = home_row_step(home_row, 1); home_row = home_row_ok(n) ? n : home_row_step(home_row, -1); if (!home_row_ok(home_row)) home_row = 0; }
     if (!home_row_ok(home_srow)) { int n = home_row_step(home_srow, 1); home_srow = home_row_ok(n) ? n : home_row_step(home_srow, -1); if (!home_row_ok(home_srow)) home_srow = 0; }
     { int k, keep = -1; for (k = 0; oldsel[0] && k < ev_live.n; k++) if (!strcmp(ev_live.v[k].slug, oldsel)) keep = k;
-      ev_sel[0] = keep >= 0 ? keep : 0; if (keep < 0) hsc[2] = hsc_t[2] = 0; }
+      ev_sel[0] = keep >= 0 ? keep : 0; if (keep < 0) hsc[HROW_EV0] = hsc_t[HROW_EV0] = 0; }
     dlog("tira Eventos: %d tarjetas (%s)", ev_live.n, ev_n ? "visible" : "oculta: no hay eventos");
     home_anim = 1;
 }
@@ -3283,7 +3439,7 @@ static void soft_reset(void) {
 }
 
 int main(int argc, char **argv) {
-    (void)argc; (void)argv;
+    updater_set_launch_path(argc > 0 && argv ? argv[0] : NULL);   /* v1.8.6: el actualizador HBC escribe donde se abrio (USB o SD) */
     kickwii_mem2_init();
     gfx_init();
     input_init();
@@ -3420,10 +3576,12 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
           } }
 #endif
         int k;
+        int kb_chat_toggle = 0;
         while ((k = in_key()) != 0) {
             if (k == 13) d |= WPAD_BUTTON_A;
             else if (k == 27) d |= WPAD_BUTTON_B;
             else if (k == 's' || k == '/') d |= WPAD_BUTTON_1;
+            else if (screen == SCR_WATCH && (k == 'c' || k == 'C')) kb_chat_toggle = 1;
         }
 #ifdef POLL_DEMO
         if (demo_exit_at && ticks_to_millisecs(gettime() - t_start) > (u64)demo_exit_at * 1000) { dlog("DEMO: salida pedida desde la app"); quit = 1; break; }
@@ -3501,7 +3659,7 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
             /* Solo un + fresco (flanco, debounce, no junto con A) cambia la vista.
                En pantalla completa A solo alterna el OSD; la votacion/QR corre
                unicamente cuando la columna del chat (con la encuesta) se dibuja. */
-            if (chat_col_ok() && plus_go) { watch_details = !watch_details;
+            if (chat_col_ok() && (plus_go || kb_chat_toggle)) { watch_details = !watch_details; osd_t = gettime();
                 layout_grace = gettime();
                 /* + changes presentation, never tears down a running worker. */
                 if (watch_details && !watch_chat_started) {
@@ -3567,6 +3725,47 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
             
             if(chat_write_pressed||(d&WPAD_BUTTON_1)){chat_write_pressed=0;if(!auth_ready()){chat_stop();auth_screen();if(watch_chat_started)chat_start(&pinfo);}if(auth_ready()&&!watch_chat_started){watch_chat_started=1;chat_start(&pinfo);}if(auth_ready())auth_compose(pinfo.slug,pinfo.broadcaster_user_id);thumbs_pause(1);fs_details_was=fs_osd_was=-1;fs_last_pic=NULL;osd_t=gettime();curpic=NULL;continue;}
 
+            /* v1.8.6: auto-reconnect on live stream / Wi-Fi drop (bounded retries, cancelable with B/HOME) */
+            if (!watching_media()) {
+                int st = tp_state();
+                if (st == TP_PLAYING && (tp_has_video() || tp_has_audio())) {
+                    if (recon_tries || recon_active) recon_reset();
+                } else if (st == TP_ERROR) {
+                    if (!recon_active && recon_tries < RECON_MAX) {
+                        recon_active = 1;
+                        recon_tries++;
+                        recon_next_t = gettime() + millisecs_to_ticks((u32)(recon_tries * 2000));
+                        osd_t = gettime();
+                        dlog("watch: corte detectado, reintento %d/%d", recon_tries, RECON_MAX);
+                    } else if (recon_active && gettime() >= recon_next_t) {
+                        static char rurl[4096];
+                        char rref[300], rerr[220] = "";
+                        int rmaxh = 360;
+                        /* v1.8.6: pedir la URL ANTES de tp_stop(): si falla, el reproductor sigue en TP_ERROR
+                         * y los reintentos siguientes (2..RECON_MAX) se programan; si no quedan, se ve el error. */
+                        int got = kw_play_url(&pinfo, rurl, sizeof(rurl), rref, sizeof(rref), &rmaxh, rerr, sizeof(rerr));
+                        if (in_home_latch) {
+                            /* HOME durante el pedido: el bucle principal sale / abre el menu HOME */
+                            recon_active = 0;
+                        } else if (!got && rerr[0] && strstr(rerr, home_txt_cancelled())) {
+                            /* B durante el pedido corto la conexion: cancelar la reconexion y volver atras */
+                            dlog("watch: reconexion cancelada con B");
+                            guard_where("watch: B -> stop_watch (reconexion)");
+                            stop_watch(); screen = watching_clip ? SCR_CLIPS : SCR_CHAN; watching_clip = 0; watching_vod = 0;
+                            continue;
+                        } else if (got) {
+                            recon_active = 0;
+                            tp_stop();
+                            tp_set_limits(rmaxh, rref);
+                            tp_play(rurl, VM_AUTO);
+                        } else {
+                            recon_active = 0;   /* sigue en TP_ERROR: reprograma si recon_tries < RECON_MAX, si no muestra el error */
+                            dlog("watch: reintento %d/%d fallo: %s", recon_tries, RECON_MAX, rerr);
+                        }
+                        osd_t = gettime();
+                    }
+                }
+            }
             if (!wrote) { guard_where("watch: vsync"); VIDEO_WaitVSync(); }
             if (d & WPAD_BUTTON_B) { guard_where("watch: B -> stop_watch"); stop_watch(); screen = watching_clip ? SCR_CLIPS : SCR_CHAN; watching_clip = 0; watching_vod = 0; }
             if (d & WPAD_BUTTON_LEFT) { tp_set_volume(tp_volume() - 24); osd_t = gettime(); }
@@ -3635,6 +3834,7 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
         if (tb == TB_FOLLOW) { screen = SCR_FOLLOW; continue; }
         if (tb == TB_SEARCH || ((d & WPAD_BUTTON_1)&&screen!=SCR_BROWSE)) { do_search(); continue; }
         if (tb == TB_SETTINGS) { settings(); continue; }
+        if (tb == TB_RECENTS) { recents_screen(); continue; }
         if (tb == TB_ACCOUNT) { chat_stop(); if (auth_has_session()) account_screen(); else { auth_screen(); if (auth_ready()) account_screen(); } thumbs_pause(0); continue; }
 
         if (screen == SCR_HOME) {
@@ -3649,6 +3849,7 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
             case HA_STRIP: { int k = h_arg / 100, i = h_arg % 100; if (k < NSTRIP && i < hstrip[k].n) { kstream_t r = hstrip[k].v[i]; hstrip_sel[k] = i; open_channel(&r, r.slug); } continue; }
             case HA_STRIPALL: if (h_arg < home_nstrips()) open_home_category(h_arg); continue;
             case HA_EVENT: open_event(h_arg / 100, h_arg % 100); continue;
+            case HA_RECENT: open_recent_idx(h_arg); continue;
             }
 #ifdef KTV_DEMO
             { static int lr = -1, lh = 0; if (h_act != lh || home_row != lr) { dlog("DBG home: h_act=%d arg=%d fila=%d ptr=%d,%d,%d d=%x ayuda_x0=%d", h_act, h_arg, home_row, in_ptr.x, in_ptr.y, in_ptr.valid, (unsigned)d, ui_hint_x0); lr = home_row; lh = h_act; } }
@@ -3669,13 +3870,19 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
             if (d & WPAD_BUTTON_UP) { if (home_row > 0) home_row = home_row_step(home_row, -1); else nav_focus = NV_HOME; }
             else if (d & WPAD_BUTTON_DOWN) home_row = home_row_step(home_row, 1);
             if (d & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) home_srow = home_row;
-            if (home_row >= 2 && home_row < 2 + NEV) {
-                int j = home_row - 2, n = ev_items(j);
+            if (home_row == HROW_REC) {
+                int nr = home_nrec();
+                if (hrec >= nr) hrec = nr > 0 ? nr - 1 : 0;
+                if (d & WPAD_BUTTON_LEFT)  hrec = hrec > 0 ? hrec - 1 : 0;
+                if (d & WPAD_BUTTON_RIGHT) hrec = hrec < nr - 1 ? hrec + 1 : hrec;
+                if ((d & WPAD_BUTTON_A) && !in_ptr.valid && nr > 0) { open_recent_idx(hrec); continue; }
+            } else if (home_row >= HROW_EV0 && home_row < HROW_ST0) {
+                int j = home_row - HROW_EV0, n = ev_items(j);
                 if (d & WPAD_BUTTON_LEFT)  ev_sel[j] = ev_sel[j] > 0 ? ev_sel[j] - 1 : 0;
                 if (d & WPAD_BUTTON_RIGHT) ev_sel[j] = ev_sel[j] < n - 1 ? ev_sel[j] + 1 : ev_sel[j];
                 if ((d & WPAD_BUTTON_A) && !in_ptr.valid && n) { open_event(j, ev_sel[j]); continue; }
-            } else if (home_row >= 2 + NEV) {
-                int k = home_row - 2 - NEV, items = (hstrip_state[k] > 0 ? hstrip[k].n : 0) + 1;
+            } else if (home_row >= HROW_ST0) {
+                int k = home_row - HROW_ST0, items = (hstrip_state[k] > 0 ? hstrip[k].n : 0) + 1;
                 if (hstrip_sel[k] >= items) hstrip_sel[k] = items - 1;
                 if (d & WPAD_BUTTON_LEFT)  hstrip_sel[k] = hstrip_sel[k] > 0 ? hstrip_sel[k] - 1 : 0;
                 if (d & WPAD_BUTTON_RIGHT) hstrip_sel[k] = hstrip_sel[k] < items - 1 ? hstrip_sel[k] + 1 : hstrip_sel[k];
@@ -3909,6 +4116,7 @@ restart:                 /* v1.8.3: "Reiniciar" del menu HOME vuelve aca (ver so
 #endif
     if (atlog) fclose(atlog);
     if (fat_ok) { fatUnmount("sd:"); fatUnmount("usb:"); }
+    input_shutdown();
     gfx_black_now();
     hw_shutdown();
     if (!guard_exit_claim()) { for (;;) usleep(100000); }   /* el vigilante ya esta en el paso final */
