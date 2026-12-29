@@ -107,7 +107,9 @@ static volatile u64 starve_t0 = 0;                 /* cuando empezo el corte act
 static u64 last_starve_ms = 0; static int starve_streak = 0;
 static volatile int prio_boost = 0;                /* red/demux por encima del video mientras el colchon esta bajo */
 static volatile int guard_low = 0;                 /* el vigilante del hilo principal bajo las prioridades */
-#define REBUF_GIVEUP_MS 8000                       /* si el colchon no se llena en 8 s, reanudar con lo que haya */
+#define REBUF_GIVEUP_MS 5000                       /* v1.8.7: si el colchon no se llena en 5 s, reanudar con lo que haya */
+static inline u64 rd_u64(const volatile u64 *p) { u32 l = IRQ_Disable(); u64 v = *p; IRQ_Restore(l); return v; }
+static inline void wr_u64(volatile u64 *p, u64 v) { u32 l = IRQ_Disable(); *p = v; IRQ_Restore(l); }
 static int wr_blk = 0, wr_fill = 0;
 static volatile double clk_pts = 0;
 static volatile u64 clk_t0 = 0;
@@ -183,12 +185,50 @@ typedef struct seg { unsigned char *d; int n; struct seg *next; } seg_t;   /* n 
 static volatile int reopen_req = 0;     /* el demuxer tiene que reabrirse (cambio el init fMP4, p. ej. anuncio) */
 static volatile int vgen = 0;           /* generacion de parametros de video (cambia al reabrir) */
 static seg_t *sq_head = NULL, *sq_tail = NULL;
+/* v1.8.7: pool de buffers de segmentos reciclados (portado de TwitchWii r19: evita fragmentar el heap con 200KB-1MB cada 2 s) */
+#define SP_HDR 32
+#define SP_KEEP 9
+#define SP_MIN (256 * 1024)
+#define SP_GRAN (64 * 1024)
+static unsigned char *sp_fl[SP_KEEP]; static int sp_nf = 0;
+static mutex_t sp_mtx;
+static size_t sp_cap(const unsigned char *d) { return *(const u32 *)(d - SP_HDR); }
+static unsigned char *sp_alloc(size_t need) {
+    size_t cap = need < SP_MIN ? SP_MIN : (need + SP_GRAN - 1) / SP_GRAN * SP_GRAN;
+    int i, best = -1; unsigned char *d = NULL;
+    LWP_MutexLock(sp_mtx);
+    for (i = 0; i < sp_nf; i++) if (sp_cap(sp_fl[i]) >= need && (best < 0 || sp_cap(sp_fl[i]) < sp_cap(sp_fl[best]))) best = i;
+    if (best >= 0) { d = sp_fl[best]; sp_fl[best] = sp_fl[--sp_nf]; }
+    LWP_MutexUnlock(sp_mtx);
+    if (d) return d;
+    unsigned char *b = memalign(32, cap + SP_HDR);
+    if (!b) return NULL;
+    *(u32 *)b = (u32)cap;
+    return b + SP_HDR;
+}
+static void sp_free(unsigned char *d) {
+    unsigned char *victim = d; int i, sm = 0;
+    if (!d) return;
+    LWP_MutexLock(sp_mtx);
+    if (sp_nf < SP_KEEP) { sp_fl[sp_nf++] = d; victim = NULL; }
+    else {
+        for (i = 1; i < sp_nf; i++) if (sp_cap(sp_fl[i]) < sp_cap(sp_fl[sm])) sm = i;
+        if (sp_cap(sp_fl[sm]) < sp_cap(d)) { victim = sp_fl[sm]; sp_fl[sm] = d; }
+    }
+    LWP_MutexUnlock(sp_mtx);
+    if (victim) free(victim - SP_HDR);
+}
+static void sp_drain(void) {
+    LWP_MutexLock(sp_mtx);
+    while (sp_nf > 0) { unsigned char *d = sp_fl[--sp_nf]; free(d - SP_HDR); }
+    LWP_MutexUnlock(sp_mtx);
+}
 static volatile int sq_bytes = 0, sq_count = 0;
 static seg_t *rd_seg = NULL; static int rd_pos = 0;
 
 static void sq_push(unsigned char *d, int n) {
     seg_t *s = malloc(sizeof(seg_t));
-    if (!s) { free(d); return; }
+    if (!s) { sp_free(d); return; }
     s->d = d; s->n = n; s->next = NULL;
     LWP_MutexLock(mtx);
     if (sq_tail) sq_tail->next = s; else sq_head = s;
@@ -212,8 +252,8 @@ static void sq_wait_room(int add) {
 }
 static void sq_clear(void) {
     seg_t *s;
-    while ((s = sq_pop())) { free(s->d); free(s); }
-    if (rd_seg) { free(rd_seg->d); free(rd_seg); rd_seg = NULL; }
+    while ((s = sq_pop())) { sp_free(s->d); free(s); }
+    if (rd_seg) { sp_free(rd_seg->d); free(rd_seg); rd_seg = NULL; }
     rd_pos = 0;
 }
 
@@ -356,6 +396,7 @@ void tp_init(void) {
     ASND_Init();
     ASND_Pause(0);
     LWP_MutexInit(&mtx, false);
+    LWP_MutexInit(&sp_mtx, false);
     {   /* v1.8.1: anillo de audio grande en MEM2 (1,5 MB; nada de MEM1). Sin MEM2: 64 bloques del heap como antes. */
         u8 *ring = kickwii_mem2_alloc(NBLK_MAX * BLKBYTES, 32);
         if (ring) {
@@ -382,6 +423,26 @@ static void go_playing(void) {
     pstate = TP_PLAYING;
 }
 
+/* v1.8.7: revisar arranque y reanudacion desde push_pcm Y desde io_read (antes si dmx_thread esperaba un segmento
+   con < rebuf_target bloques, nunca vencia REBUF_GIVEUP_MS y el audio quedaba mudo hasta que el vigilante reiniciaba) */
+static void audio_check_start_resume(void) {
+    int fb = full_blocks();
+    if (!voice_on && !paused && fb >= start_target()) { voice_start(); go_playing(); }
+    else if (voice_on && starved && fb > 0 && rebuf_ready()) {
+        u32 lvl = IRQ_Disable();
+        if (voice_on && starved) {
+            int i2;
+            st_rebuf++;
+            ASND_StopVoice(0);
+            for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
+            while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
+            voice_start();
+        }
+        IRQ_Restore(lvl);
+        go_playing();
+    }
+}
+
 /* bloquea mientras el anillo esta lleno */
 static void push_pcm(const short *p, int frames, double pts) {
     while (frames > 0 && !abort_req) {
@@ -401,77 +462,98 @@ static void push_pcm(const short *p, int frames, double pts) {
             blk_state[wr_blk] = B_FULL;
             wr_blk = (wr_blk + 1) % NBLK;
             wr_fill = 0;
-            int fb = full_blocks();
-            if (!voice_on && !paused && fb >= start_target()) { voice_start(); go_playing(); }
-            else if (voice_on && starved && rebuf_ready()) {
-                /* el DSP se quedo sin audio y asndlib ya no llama a voice_cb: reanudar con colchon (v1.8.1: 2 s; con
-                   0,34 s el bache siguiente lo volvia a cortar). Con las interrupciones cortadas para no pisarse con voice_cb. */
-                u32 lvl = IRQ_Disable();
-                if (voice_on && starved) {
-                    int i2;
-                    st_rebuf++;
-                    ASND_StopVoice(0);
-                    for (i2 = 0; i2 < NBLK; i2++) if (blk_state[i2] == B_QUEUED) blk_state[i2] = B_FREE;
-                    while (blk_state[play_next] != B_FULL) play_next = (play_next + 1) % NBLK;
-                    voice_start();
-                }
-                IRQ_Restore(lvl);
-                go_playing();
-            }
+            audio_check_start_resume();
         }
     }
 }
 
 /* ================================================================== red / HLS */
-typedef struct { unsigned char *d; size_t n, cap, max; } mem_t;
+typedef struct { unsigned char *d; size_t n, cap, max; int pool; } mem_t;  /* pool: 0 malloc, 1 sp_* seg, 2 lst_buf */
+static unsigned char *lst_buf = NULL; static size_t lst_cap = 0;
 static CURL *nc = NULL;
+/* v1.8.7: timeouts rapidos y realistas para Wi-Fi de Wii (antes 12s lista / 25s seg / 8s low-speed -> vaciaban el buffer) */
+#define LIST_TMO_LIVE_MS 5000L
+#define LIST_TMO_LOW_MS  3000L
+#define SEG_TTFB_LIVE_MS 6000u   /* TCP + TLS + TTFB antes del primer byte */
+#define SEG_IDLE_LIVE_MS 4000u   /* sin bytes una vez iniciada la descarga */
+static volatile u64 xfer_t0 = 0, xfer_dl = 0;
+static volatile long xfer_tmo = 0;
+static volatile int xfer_seg_live = 0, cur_pool = -1;
 static size_t mem_wr(char *p, size_t s, size_t m, void *u) {
     mem_t *b = u; size_t n = s * m;
     if (abort_req) return 0;
     if (!b->cap) {
-        /* reservar de una vez segun Content-Length (evita realloc y fragmentacion) */
         curl_off_t cl = -1;
         curl_easy_getinfo(nc, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &cl);
-        if (cl > 0 && (size_t)cl + 1 <= b->max) {
-            b->d = malloc((size_t)cl + 1 + 4096);
-            if (b->d) b->cap = (size_t)cl + 1 + 4096;
-        }
+        size_t want = (cl > 0 && (size_t)cl + 1 <= b->max) ? (size_t)cl + 1 + 4096 : 0;
+        if (b->pool == 1) { b->d = sp_alloc(want ? want : SP_MIN); if (b->d) b->cap = sp_cap(b->d); }
+        else if (b->pool == 2) { if (!want || want < 64 * 1024) want = 64 * 1024; b->d = malloc(want); if (b->d) b->cap = want; }
+        else if (want) { b->d = malloc(want); if (b->d) b->cap = want; }
     }
     if (b->n + n + 1 > b->cap) {
-        size_t nc = b->cap ? b->cap * 2 : 256 * 1024;
-        while (nc < b->n + n + 1) nc *= 2;
-        if (nc > b->max) nc = b->max;
-        if (b->n + n + 1 > nc) return 0;
-        unsigned char *nd = realloc(b->d, nc);
-        if (!nd) return 0;
-        b->d = nd; b->cap = nc;
+        size_t ncap = b->cap ? b->cap * 2 : 256 * 1024;
+        while (ncap < b->n + n + 1) ncap *= 2;
+        if (ncap > b->max) ncap = b->max;
+        if (b->n + n + 1 > ncap) return 0;
+        unsigned char *nd;
+        if (b->pool == 1) {
+            nd = sp_alloc(ncap);
+            if (!nd) return 0;
+            if (b->d) { memcpy(nd, b->d, b->n); sp_free(b->d); }
+            ncap = sp_cap(nd);
+        } else {
+            nd = realloc(b->d, ncap);
+            if (!nd) return 0;
+        }
+        b->d = nd; b->cap = ncap;
     }
     memcpy(b->d + b->n, p, n); b->n += n; b->d[b->n] = 0;
-    net_bytes += n; last_rx_t = gettime();
+    net_bytes += n; wr_u64(&last_rx_t, gettime());
     return n;
 }
 static int net_prog(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_t e) {
     (void)c; (void)a; (void)b; (void)d; (void)e;
-    return abort_req ? 1 : 0;
+    if (abort_req) return 1;
+    u64 now = gettime();
+    u64 dl = rd_u64(&xfer_dl);
+    if (dl && now > dl) return 1;
+    if (xfer_seg_live) {
+        u64 x0 = rd_u64(&xfer_t0), rx = rd_u64(&last_rx_t);
+        u32 lim = (rx > x0) ? SEG_IDLE_LIVE_MS : SEG_TTFB_LIVE_MS;
+        u64 ref = (rx > x0) ? rx : x0;
+        if (ref && now > ref && ticks_to_millisecs(now - ref) > lim) return 1;
+    }
+    return 0;
 }
 
-/* sockets del hilo de red. Si IOS deja un recv() bloqueado (conexion muerta por Wi-Fi), curl
-   no puede aplicar sus timeouts; el vigilante los corta con shutdown() desde el hilo principal. */
+/* sockets del hilo de red, separando los de lista de los de segmento para no matar keep-alive sano */
 #define NSOCK 8
+#define LFD 4
 static volatile int socks[NSOCK] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-static volatile u64 xfer_t0 = 0; static volatile long xfer_tmo = 0;
+static volatile int list_fd[LFD] = { -1, -1, -1, -1 };
 static int n_sock_kill = 0;
 static curl_socket_t open_sock(void *cl, curlsocktype purpose, struct curl_sockaddr *a) {
     int i; curl_socket_t fd;
     (void)cl; (void)purpose;
     fd = socket(a->family, a->socktype, a->protocol);
-    if (fd >= 0) for (i = 0; i < NSOCK; i++) if (socks[i] < 0) { socks[i] = fd; break; }
+    if (fd >= 0) {
+        for (i = 0; i < NSOCK; i++) if (socks[i] < 0) { socks[i] = fd; break; }
+        if (cur_pool == 2) {
+            for (i = 0; i < LFD; i++) if (list_fd[i] < 0) { list_fd[i] = fd; break; }
+            if (i == LFD) list_fd[0] = fd;
+        }
+    }
     return fd;
 }
 static int close_sock(void *cl, curl_socket_t fd) {
     int i; (void)cl;
     for (i = 0; i < NSOCK; i++) if (socks[i] == fd) socks[i] = -1;
+    for (i = 0; i < LFD; i++) if (list_fd[i] == fd) list_fd[i] = -1;
     return close(fd);
+}
+static int is_list_fd(int fd) {
+    for (int i = 0; i < LFD; i++) if (list_fd[i] == fd) return 1;
+    return 0;
 }
 static void kill_socks(const char *why) {
     int i, n = 0;
@@ -479,19 +561,40 @@ static void kill_socks(const char *why) {
     n_sock_kill++;
     dlog("red: corto %d socket(s) del video (%s)", n, why);
 }
+static void kill_list_socks(const char *why) {
+    int i, n = 0;
+    for (i = 0; i < LFD; i++) if (list_fd[i] >= 0) { shutdown(list_fd[i], SHUT_RDWR); n++; }
+    if (!n) { kill_socks(why); return; }
+    n_sock_kill++;
+    dlog("red: corto %d socket(s) de lista (%s)", n, why);
+}
+static void kill_seg_socks(const char *why) {
+    int i, n = 0;
+    for (i = 0; i < NSOCK; i++) if (socks[i] >= 0 && !is_list_fd(socks[i])) { shutdown(socks[i], SHUT_RDWR); n++; }
+    if (!n) { kill_socks(why); return; }
+    n_sock_kill++;
+    dlog("red: corto %d socket(s) de segmento (%s)", n, why);
+}
 
 static char eff_url[4096];
-static int fetch_t(const char *url, mem_t *m, size_t max, long tmo) {
+static int fetch_x(const char *url, mem_t *m, size_t max, long tmo_ms, int pool) {
     char errbuf[CURL_ERROR_SIZE] = "";
     long code = 0; char *eu = NULL;
-    m->d = NULL; m->n = 0; m->cap = 0; m->max = max;
-    curl_easy_setopt(nc, CURLOPT_TIMEOUT, tmo);
+    m->d = NULL; m->n = 0; m->cap = 0; m->max = max; m->pool = pool;
+    if (pool == 2) { m->d = lst_buf; m->cap = lst_cap; }
+    long tmo = (tmo_ms + 999) / 1000;
+    curl_easy_setopt(nc, CURLOPT_TIMEOUT_MS, tmo_ms);
     curl_easy_setopt(nc, CURLOPT_URL, url);
     curl_easy_setopt(nc, CURLOPT_ERRORBUFFER, errbuf);
     curl_easy_setopt(nc, CURLOPT_WRITEDATA, m);
-    xfer_tmo = tmo; last_rx_t = xfer_t0 = gettime();
+    u64 now = gettime();
+    xfer_tmo = tmo; cur_pool = pool;
+    wr_u64(&xfer_t0, now); wr_u64(&last_rx_t, now);
+    wr_u64(&xfer_dl, (pool == 2 && !clip_mode) ? now + millisecs_to_ticks(tmo_ms) : 0);
+    xfer_seg_live = (pool == 1 && !clip_mode);
     CURLcode r = curl_easy_perform(nc);
-    xfer_t0 = 0;
+    wr_u64(&xfer_t0, 0); wr_u64(&xfer_dl, 0); xfer_seg_live = 0; cur_pool = -1;
+    if (pool == 2) { lst_buf = m->d; lst_cap = m->cap; }
     curl_easy_getinfo(nc, CURLINFO_RESPONSE_CODE, &code);
     last_code = code;
     curl_easy_getinfo(nc, CURLINFO_EFFECTIVE_URL, &eu);
@@ -503,14 +606,23 @@ static int fetch_t(const char *url, mem_t *m, size_t max, long tmo) {
             char h[96]; dlog_host(url, h, sizeof(h));
             dlog("red: fallo %s curl=%d http=%ld bytes=%u %s", h, (int)r, code, (unsigned)m->n, r != CURLE_OK ? curl_easy_strerror(r) : "");
         }
-        free(m->d); m->d = NULL; m->n = 0;
+        if (pool == 1) sp_free(m->d); else if (pool == 0) free(m->d);
+        m->d = NULL; m->n = 0;
         return 0;
     }
     if (pstate != TP_ERROR) perr[0] = 0;
     return 1;
 }
-#define fetch(u, m, max) fetch_t(u, m, max, 12L)          /* listas y pedidos chicos */
-#define fetch_seg(u, m) fetch_t(u, m, 24 * 1024 * 1024, 25L)
+static int fetch_t(const char *url, mem_t *m, size_t max, long tmo) { return fetch_x(url, m, max, tmo * 1000L, 0); }
+static long list_tmo_live(void) {
+    if ((has_audio && full_blocks() < 70) || (has_video && vq_count() < 90)) return LIST_TMO_LOW_MS;
+    return LIST_TMO_LIVE_MS;
+}
+#define fetch(u, m, max) fetch_t(u, m, max, 12L)
+#define fetch_list(u, m) fetch_x(u, m, 2 * 1024 * 1024, clip_mode ? 12000L : list_tmo_live(), 2)
+#define fetch_seg(u, m) fetch_x(u, m, 24 * 1024 * 1024, clip_mode ? 25000L : 15000L, 1)
+#define fetch_init(u, m) fetch_x(u, m, 1024 * 1024, 12000L, 1)
+#define LST_DONE(m) do { if (clip_mode && !clip_src[0]) free((m).d); (m).d = NULL; } while (0)
 
 /* POST (solo para renovar el acceso de Twitch por GQL); deja el handle en GET al salir */
 __attribute__((unused)) static int fetch_post(const char *url, const char *body, struct curl_slist *hl, mem_t *m, size_t max) {
@@ -708,10 +820,10 @@ static void *net_thread_body(void) {
     curl_easy_setopt(nc, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(nc, CURLOPT_XFERINFOFUNCTION, net_prog);
     /* un socket colgado se corta en 8 s (antes 15 s x 2 intentos por segmento) */
-    curl_easy_setopt(nc, CURLOPT_LOW_SPEED_LIMIT, 4000L);
-    curl_easy_setopt(nc, CURLOPT_LOW_SPEED_TIME, 8L);
-    curl_easy_setopt(nc, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(nc, CURLOPT_TIMEOUT, 25L);
+    curl_easy_setopt(nc, CURLOPT_LOW_SPEED_LIMIT, 2000L);
+    curl_easy_setopt(nc, CURLOPT_LOW_SPEED_TIME, 6L);
+    curl_easy_setopt(nc, CURLOPT_CONNECTTIMEOUT, 8L);
+    curl_easy_setopt(nc, CURLOPT_TIMEOUT, 15L);
     curl_easy_setopt(nc, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(nc, CURLOPT_DNS_CACHE_TIMEOUT, 600L);  /* menos resoluciones DNS bloqueantes */
     /* v1.8.4: reusar la conexion TLS entre listas y segmentos (curl ya la guarda en el handle; se deja explicito) y
@@ -746,7 +858,7 @@ static void *net_thread_body(void) {
         if (lim_h) sd_stream = 1;
     }
     snprintf(pstatus, sizeof(pstatus), n_restart ? T("Reconectando...") : T("Cargando..."));
-    last_seg_t = gettime();
+    wr_u64(&last_seg_t, gettime());
     while (!abort_req) {
         if (force_reinit && cur_map[0]) {
             force_reinit = 0; cur_map[0] = 0;
@@ -763,18 +875,18 @@ static void *net_thread_body(void) {
             if (!m.d) { snprintf(perr, sizeof(perr), "%s", T("Clip no disponible.")); goto fail; }
             memcpy(m.d, clip_pl, pn + 1);
             snprintf(eff_url, sizeof(eff_url), "https://kick.com/");
-        } else if (!fetch(clip_mode && clip_src[0] ? clip_src : url, &m, 2 * 1024 * 1024)) {
-            /* 403/401/404 en la lista: casi siempre token vencido -> renovar */
-            if (!abort_req && refresh_api[0] && (last_code == 403 || last_code == 401 || last_code == 404 || fails >= 2)) {
+        } else if (!fetch_list(clip_mode && clip_src[0] ? clip_src : url, &m)) {
+            /* 403/401/404: token vencido -> renovar ya; en timeouts puros (last_code==0) esperar 4 fallos antes de renovar */
+            if (!abort_req && refresh_api[0] && (last_code == 403 || last_code == 401 || last_code == 404 || fails >= (clip_mode ? 2 : 4))) {
                 if (refresh_token(url, sizeof(url))) { fails = 0; next_seq = -1; snprintf(pstatus, sizeof(pstatus), T("Cargando...")); continue; }
                 if (fatal_err) goto fail;
-                fails++;   /* renovacion fallida (red): esperar y seguir; el vigilante decide */
+                fails++;
             } else fails++;
             if (fails >= 6) {
                 if (abort_req || fatal_err || !remaster(url, sizeof(url), "6 fallos de lista")) goto fail;
                 fails = 0; next_seq = -1;
             }
-            usleep(1000 * 1000); continue;
+            usleep((!clip_mode && fails <= 2) ? 150000 : 600000); continue;
         }
         static char base[4096]; snprintf(base, sizeof(base), "%s", eff_url);
         char *p = (char *)m.d, *l, *map_now = NULL;
@@ -789,11 +901,11 @@ static void *net_thread_body(void) {
             else if (!strncmp(l, "#EXT-X-ENDLIST", 14)) endlist = 1;
             else if (!strncmp(l, "#EXT-X-KEY:", 11) && !strstr(l, "METHOD=NONE")) {
                 FATAL(T("Transmisión cifrada (DRM/AES): no compatible."));
-                free(m.d); goto fail;
+                LST_DONE(m); goto fail;
             } else if (!strncmp(l, "#EXT-X-MAP:", 11)) {
                 /* fMP4 (Twitch): segmento de inicializacion (moov). Sin BYTERANGE. */
                 char *u = strstr(l, "URI=\"");
-                if (!u || strstr(l, "BYTERANGE")) { FATAL(T("Formato fMP4 no compatible (EXT-X-MAP con BYTERANGE).")); free(m.d); goto fail; }
+                if (!u || strstr(l, "BYTERANGE")) { FATAL(T("Formato fMP4 no compatible (EXT-X-MAP con BYTERANGE).")); LST_DONE(m); goto fail; }
                 u += 5; u[strcspn(u, "\"")] = 0;
                 map_now = u;
             } else if (l[0] && l[0] != '#' && nseg < KSEG_MAX) { seg_dur[nseg] = xinf > 0 ? xinf : td; xinf = 0; seg_map[nseg] = map_now; seg_uri[nseg++] = l; }
@@ -801,14 +913,14 @@ static void *net_thread_body(void) {
         if (td < 1) td = 1;
         if (td > 20) td = 20;
         fails = 0;
-        if (!nseg) { free(m.d); usleep(1000 * 1000); continue; }
+        if (!nseg) { LST_DONE(m); usleep(500 * 1000); continue; }
         /* lista congelada (el CDN sigue dando la misma lista) -> volver a la maestra */
         {
             u64 now = gettime();
             u32 lim = td * 3000 < 15000 ? 15000 : td * 3000;
             if (seq0 + nseg > last_end) { last_end = seq0 + nseg; end_t = now; }
             else if (!endlist && end_t && ticks_to_millisecs(now - end_t) > lim) {
-                free(m.d);
+                LST_DONE(m);
                 dlog("hls: la lista no avanza hace %u ms (seq %lld)", (unsigned)ticks_to_millisecs(now - end_t), last_end);
                 if (!remaster(url, sizeof(url), "lista congelada")) { if (fatal_err || abort_req) goto fail; for (int q = 0; q < 20 && !abort_req; q++) usleep(50000); }
                 next_seq = -1; last_end = -1; end_t = gettime();
@@ -859,13 +971,13 @@ static void *net_thread_body(void) {
                 resolve(base, seg_map[i], mapu, sizeof(mapu));
                 if (strcmp(mapu, cur_map)) {
                     mem_t im;
-                    if (!fetch(mapu, &im, 1024 * 1024) && (abort_req || !fetch(mapu, &im, 1024 * 1024))) { free(m.d); goto fail; }
+                    if (!fetch_init(mapu, &im) && (abort_req || !fetch_init(mapu, &im))) { LST_DONE(m); goto fail; }
                     snprintf(cur_map, sizeof(cur_map), "%s", mapu);
                     if (last_init && last_init_n == (int)im.n && !memcmp(last_init, im.d, im.n)) {
-                        free(im.d);                          /* mismo init con otra URL (token renovado): seguir igual */
+                        sp_free(im.d);                       /* mismo init con otra URL (token renovado): seguir igual */
                     } else {
                         sq_wait_room((int)im.n);
-                        if (abort_req) { free(im.d); break; }
+                        if (abort_req) { sp_free(im.d); break; }
                         if (last_init) sq_push(NULL, 0);     /* init distinto (anuncio o cambio de calidad): reabrir demuxer */
                         free(last_init);
                         last_init = malloc(im.n); last_init_n = (int)im.n;
@@ -877,11 +989,10 @@ static void *net_thread_body(void) {
             resolve(base, seg_uri[i], segu, sizeof(segu));
             mem_t s;
             u64 ts0 = gettime();
-            int sok = fetch_seg(segu, &s) || (!abort_req && last_code != 403 && last_code != 401 && fetch_seg(segu, &s));
-            /* v1.8.4: si fallo dos veces por red (no 401/403/404), reintentar hasta 2 veces mas con una pausa corta antes
-               de saltearlo: un segmento salteado es un corte en el audio/video. */
+            int sok = fetch_seg(segu, &s);
+            /* v1.8.7: hasta 2 reintentos rapidos (3 intentos en total) con 250 ms de respiro */
             for (int rt = 0; !sok && rt < 2 && !abort_req && last_code != 403 && last_code != 401 && last_code != 404; rt++) {
-                for (int q = 0; q < 6 && !abort_req; q++) usleep(50000);
+                for (int q = 0; q < 5 && !abort_req; q++) usleep(50000);
                 sok = !abort_req && fetch_seg(segu, &s);
             }
             if (sok) {
@@ -893,17 +1004,17 @@ static void *net_thread_body(void) {
                     /* buscar el primer byte de sincronia TS */
                     size_t o = 0;
                     while (o + 188 < s.n && !(s.d[o] == 0x47 && s.d[o + 188] == 0x47)) o++;
-                    if (o + 188 >= s.n) { free(s.d); snprintf(perr, sizeof(perr), T("El segmento no es MPEG-TS.")); free(m.d); goto fail; }
+                    if (o + 188 >= s.n) { sp_free(s.d); snprintf(perr, sizeof(perr), T("El segmento no es MPEG-TS.")); LST_DONE(m); goto fail; }
                     memmove(s.d, s.d + o, s.n - o); s.n -= o;
                 }
                 sq_wait_room((int)s.n);
-                if (abort_req) { free(s.d); break; }
+                if (abort_req) { sp_free(s.d); break; }
                 sq_push(s.d, (int)s.n);
                 got++; n_seg_ok++; seg_streak = 0;
-                last_seg_t = gettime(); cur_seq = seq0 + i;
+                wr_u64(&last_seg_t, gettime()); cur_seq = seq0 + i;
             } else if (!abort_req) {
                 n_seg_fail++;
-                if (clip_mode && (last_code == 403 || last_code == 401 || last_code == 404)) { FATAL(T("Kick denego el acceso al clip (%ld)."), last_code); free(m.d); goto fail; }
+                if (clip_mode && (last_code == 403 || last_code == 401 || last_code == 404)) { FATAL(T("Kick denego el acceso al clip (%ld)."), last_code); LST_DONE(m); goto fail; }
                 if (++seg_streak >= 3) { need_master = 1; next_seq = seq0 + i + 1; break; }
             }
             next_seq = seq0 + i + 1;
@@ -924,7 +1035,7 @@ static void *net_thread_body(void) {
             if (slow >= 3 && fallback_url[0]) break;
             /* la URL del segmento cambio la URL efectiva: recuperar la de la lista */
         }
-        free(m.d);
+        LST_DONE(m);
         if (slow >= 3 && fallback_url[0]) {
             dlog("hls: red/CPU lenta (ultimo segmento %u ms, td %d s) -> %dp", (unsigned)last_seg_ms, td, fallback_h);
             snprintf(url, sizeof(url), "%s", fallback_url);
@@ -943,19 +1054,22 @@ static void *net_thread_body(void) {
         }
         if (endlist && next_seq >= seq0 + nseg) { net_eof = 1; dlog("hls: fin de la lista (ENDLIST)"); break; }
         if (!got) {
-            int k, wait = td * 500;        /* media duracion de segmento */
-            if (wait < 1000) wait = 1000;
+            int k, wait = td * 500;
+            if (!clip_mode) { wait = (starved || full_blocks() < 36) ? 250 : 500; }
+            else if (wait < 1000) wait = 1000;
             for (k = 0; k < wait / 50 && !abort_req; k++) usleep(50000);
         }
     }
     net_eof = 1;
     free(last_init);
+    free(lst_buf); lst_buf = NULL; lst_cap = 0;
     curl_easy_cleanup(nc); nc = NULL;
     return NULL;
 fail:
     if (!abort_req) { pstate = TP_ERROR; if (!perr[0]) snprintf(perr, sizeof(perr), "%s", T("No se pudo abrir la transmisión.")); dlog("hls: error: %s%s", perr, fatal_err ? " (definitivo)" : ""); }
     net_eof = 1;
     free(last_init);
+    free(lst_buf); lst_buf = NULL; lst_cap = 0;
     curl_easy_cleanup(nc); nc = NULL;
     return NULL;
 }
@@ -975,11 +1089,12 @@ static int io_read(void *o, uint8_t *b, int sz) {
             rd_pos += k;
             return k;
         }
-        if (rd_seg) { free(rd_seg->d); free(rd_seg); rd_seg = NULL; }
+        if (rd_seg) { sp_free(rd_seg->d); free(rd_seg); rd_seg = NULL; }
         rd_seg = sq_pop(); rd_pos = 0;
         if (rd_seg && rd_seg->n == 0) { free(rd_seg); rd_seg = NULL; reopen_req = 1; return AVERROR_EOF; }
         if (rd_seg) continue;
         if (net_eof) return AVERROR_EOF;
+        audio_check_start_resume();
         usleep(5000);
     }
     return AVERROR_EXIT;
@@ -1013,7 +1128,7 @@ static const char *detect_format(void) {
             if (!memcmp(b + 4, "ftyp", 4) || !memcmp(b + 4, "moov", 4) || !memcmp(b + 4, "styp", 4)) return "mov";
             return "mpegts";
         }
-        if (n == 0) { seg_t *x = sq_pop(); if (x) { free(x->d); free(x); } continue; }   /* marca suelta */
+        if (n == 0) { seg_t *x = sq_pop(); if (x) { sp_free(x->d); free(x); } continue; }   /* marca suelta */
         if (net_eof) return NULL;
         usleep(5000);
     }
@@ -1029,6 +1144,10 @@ static void *dmx_thread_body(void *arg) {
     int ai = -1, vi = -1, opened = 0;
     static short outbuf[8192 * 2];
     double a_next = -1;
+    /* v1.8.7: linea de tiempo continua en vivo (evita que un salto de PTS por segmento saltado congele el video) */
+    double off[2] = { 0, 0 }, rawlast[2] = { -1e18, -1e18 };
+    int rawok[2] = { 0, 0 };
+#define TL_JUMP 1.5
     u64 t_start = gettime();
     (void)arg;
 
@@ -1084,6 +1203,22 @@ static void *dmx_thread_body(void *arg) {
                 LWP_MutexUnlock(mtx);
                 if (old) avcodec_parameters_free(&old);
                 vi = pk->stream_index; has_video = 1;
+            }
+            if (!clip_mode && (pk->stream_index == ai || pk->stream_index == vi) && (pk->pts != AV_NOPTS_VALUE || pk->dts != AV_NOPTS_VALUE)) {
+                int tr = (pk->stream_index == vi) ? 1 : 0;
+                double tb = av_q2d(st->time_base);
+                double raw = (pk->pts != AV_NOPTS_VALUE ? pk->pts : pk->dts) * tb;
+                if (rawok[tr] && (raw - rawlast[tr] > TL_JUMP || rawlast[tr] - raw > TL_JUMP)) {
+                    double anchor = (tr == 0 && a_next >= 0) ? a_next : (rawlast[tr] + off[tr] + 0.04);
+                    off[tr] = anchor - raw;
+                    dlog("demux: salto PTS pista %d (%.2f -> %.2f s), off=%.2f", tr, rawlast[tr], raw, off[tr]);
+                }
+                rawlast[tr] = raw; rawok[tr] = 1;
+                if (off[tr] != 0.0 && tb > 0) {
+                    int64_t delta = (int64_t)(off[tr] / tb);
+                    if (pk->pts != AV_NOPTS_VALUE) pk->pts += delta;
+                    if (pk->dts != AV_NOPTS_VALUE) pk->dts += delta;
+                }
             }
             if (pk->stream_index == ai) {
                 if (avcodec_send_packet(ac, pk) >= 0) {
@@ -1230,6 +1365,7 @@ static void *vid_thread_body(void *arg) {
             }
         }
         av_packet_free(&pk);
+        if (prio_boost || starved) usleep(2000);
     }
     avcodec_free_context(&vc);
     av_frame_free(&fr);
@@ -1247,19 +1383,20 @@ static void wd_tick(void);
  * pasan por encima del video hasta que vuelve a ~7 s. Asi el arranque sigue igual y los baches se recuperan antes. */
 #define PRIO_NET_BOOST 58
 #define PRIO_DMX_BOOST 57
+/* v1.8.7: revertido el cambio de prioridades de v1.8.4 (subir red 58 / demux 57 encima de video 56 dejaba al H.264
+ * en 0 fps -> reinicios "video congelado", incluso en 160p). Ahora red=50 / demux=54 / video=56 quedan fijas y,
+ * cuando prio_boost==1 (colchon < 4 s), vid_thread cede 2 ms tras cada cuadro para que red y demux corran sin ahogar el video. */
 static void prio_apply(void) {
-    int boost = prio_boost && !guard_low;
-    if (guard_low) return;   /* el vigilante decide mientras el hilo principal esta trabado */
-    if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, boost ? PRIO_NET_BOOST : PRIO_NET);
-    if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, boost ? PRIO_DMX_BOOST : PRIO_DMX);
+    if (guard_low) return;
+    if (th_net != LWP_THREAD_NULL && !net_done) LWP_SetThreadPriority(th_net, PRIO_NET);
+    if (th_dmx != LWP_THREAD_NULL && !dmx_done) LWP_SetThreadPriority(th_dmx, PRIO_DMX);
 }
 static void prio_adapt(void) {
     int playing = pstate == TP_PLAYING && voice_on && !paused && has_audio && !clip_mode;
     int d = lb_boost_decision(prio_boost, playing, full_blocks(), starved, net_done || dmx_done);
     if (d < 0) return;
     prio_boost = d;
-    prio_apply();
-    dlog("player: prioridades %s (audio %d/%d blq%s)", d ? "red/demux por encima del video" : "normales", full_blocks(), NBLK, starved ? ", sin audio" : "");
+    dlog("player: cesion de video %s (audio %d/%d blq%s)", d ? "activa" : "normal", full_blocks(), NBLK, starved ? ", sin audio" : "");
 }
 /* v1.6: medicion de tirones (se registra cada 10 s en log.txt como "TIRONES"):
  *   gap   = tiempo entre dos cuadros nuevos mostrados mayor a 1,5 veces la duracion del cuadro (se nota como tiron)
@@ -1353,6 +1490,7 @@ static void pipeline_reset(void) {
     if (th_net != LWP_THREAD_NULL) { LWP_JoinThread(th_net, NULL); th_net = LWP_THREAD_NULL; }
     voice_reset();
     sq_clear();
+    sp_drain();
     while (vq_r != vq_w) { av_packet_free(&vq[vq_r]); vq_r = (vq_r + 1) % VQ_MAX; }
     vq_r = vq_w = 0; vq_needkey = clip_mode;   /* clip/VOD (buscar): arrancar en un cuadro clave */
     vq_bytes = 0; reopen_req = 0;
@@ -1416,14 +1554,25 @@ static void wd_tick(void) {
              full_blocks(), NBLK, starved ? T(" SIN AUDIO") : "", st_rebuf, rebuf_tgt, prio_boost, net_bytes >> 10, n_refresh, n_downgrade, n_restart, ml);
         { static int said = 0; if (n_sock_kill != said) { said = n_sock_kill; dlog("sockets cortados por el vigilante: %d", n_sock_kill); } }
     }
-    {   /* pedido HTTP sin recibir nada en 12 s, o que supera su timeout: socket colgado en IOS
-           (en Dolphin se vio que curl no logra aplicar sus propios timeouts en ese caso) */
-        u64 x0 = xfer_t0, rx = last_rx_t;
-        if (x0 && now > x0) {
+    {   /* v1.8.7: cortar solo el socket de lista o segmento colgado sin matar el keep-alive sano */
+        u64 dl = rd_u64(&xfer_dl);
+        if (dl && now > dl && ticks_to_millisecs(now - dl) > 100 && !net_done) {
+            kill_list_socks("lista en vivo sin respuesta");
+            wr_u64(&xfer_dl, 0);
+        }
+        u64 x0 = rd_u64(&xfer_t0), rx = rd_u64(&last_rx_t);
+        if (xfer_seg_live && x0 && !net_done) {
+            u32 lim = (rx > x0) ? (SEG_IDLE_LIVE_MS + 600u) : (SEG_TTFB_LIVE_MS + 600u);
+            u64 ref = (rx > x0) ? rx : x0;
+            if (now > ref && ticks_to_millisecs(now - ref) > lim) {
+                kill_seg_socks("segmento en vivo sin datos");
+                xfer_seg_live = 0;
+            }
+        } else if (x0 && now > x0 && !net_done) {
             u64 ref = rx > x0 ? rx : x0;
             if ((now > ref && ticks_to_millisecs(now - ref) > 12000) || ticks_to_millisecs(now - x0) > (u32)(xfer_tmo + 6) * 1000) {
                 kill_socks("pedido colgado, sin datos");
-                xfer_t0 = last_rx_t = now;   /* no repetir enseguida */
+                wr_u64(&xfer_t0, now); wr_u64(&last_rx_t, now);
             }
         }
     }
@@ -1438,7 +1587,7 @@ static void wd_tick(void) {
     u32 since_start = ticks_to_millisecs(now - play_t0);
     if (pstate == TP_CONNECTING || pstate == TP_BUFFERING) {
         if (since_start > 35000) wd_restart(N_("no arranca"));
-        else if (since_start > 20000 && ticks_to_millisecs(now - last_seg_t) > 20000) wd_restart(N_("no llegan segmentos"));
+        else { u64 ls0 = rd_u64(&last_seg_t); if (since_start > 20000 && now > ls0 && ticks_to_millisecs(now - ls0) > 20000) wd_restart(N_("no llegan segmentos")); }
         return;
     }
     if (pstate != TP_PLAYING) return;
@@ -1459,9 +1608,10 @@ static void wd_tick(void) {
         int v = 0; double c = tp_clock(&v);
         if (v && fabs(c - last_clk_val) > 0.05) { last_clk_val = c; last_clk_move = now; }
     } else last_clk_move = now;
-    u32 no_seg = ticks_to_millisecs(now - last_seg_t);
-    u32 no_pic = ticks_to_millisecs(now - last_show_t);
-    u32 no_clk = ticks_to_millisecs(now - last_clk_move);
+    u64 ls = rd_u64(&last_seg_t);
+    u32 no_seg = now > ls ? ticks_to_millisecs(now - ls) : 0;
+    u32 no_pic = now > last_show_t ? ticks_to_millisecs(now - last_show_t) : 0;
+    u32 no_clk = now > last_clk_move ? ticks_to_millisecs(now - last_clk_move) : 0;
     if (!net_eof && no_seg > 20000) { wd_restart(N_("no llegan segmentos")); return; }
     if (has_video && cur_vmode != VM_AUDIO && no_pic > 10000) { wd_restart(N_("video congelado")); return; }
     if (has_audio && no_clk > 10000) { wd_restart(N_("audio detenido")); return; }
@@ -1624,6 +1774,10 @@ void tp_set_volume(int v) {
 }
 int tp_volume(void) { return volume; }
 int tp_has_video(void) { return has_video; }
+int tp_net_low(void) {
+    if (clip_mode || (pstate != TP_PLAYING && pstate != TP_BUFFERING && pstate != TP_CONNECTING)) return 0;
+    return starved || (has_audio && full_blocks() < LB_BOOST_LOW) || sq_count < 2;
+}
 int tp_has_audio(void) { return has_audio; }
 int tp_vmode(void) { return cur_vmode; }
 const char *tp_mode_text(void) {

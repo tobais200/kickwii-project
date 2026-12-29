@@ -38,18 +38,19 @@ int lb_rebuf_giveup(int have_blocks, unsigned long waited_ms, unsigned long give
 
 int lb_seg_queue_limit(int live, int td) {
     if (!live) return 3;              /* clips/VOD: como antes */
-    if (td <= 2) return 12;           /* Kick: segmentos de 2 s -> ~24 s comprimidos por delante */
-    if (td <= 4) return 8;
+    if (td <= 2) return 8;            /* v1.8.7: ~16 s comprimidos por delante (evita quedar atras del borde deslizante) */
+    if (td <= 4) return 6;
     if (td <= 6) return 5;
     return 3;
 }
 
 int lb_live_back(int td, int nseg) {
     int back;
-    if (td >= 8) back = 3;            /* antes 2 */
-    else if (td <= 4) back = 8;       /* antes 5: con segmentos de 2 s, ~16 s detras del borde (antes ~10 s) */
-    else back = 4;                    /* antes 3 */
-    if (nseg > 0 && back > nseg - 1) back = nseg - 1;   /* no arrancar antes del primer segmento de la lista */
+    if (td >= 8) back = 3;
+    else if (td <= 4) back = 5;       /* v1.8.7: ~10 s detras del borde (con 8 quedaba al borde de expirar la lista de Kick) */
+    else back = 4;
+    if (nseg >= 4 && back > nseg - 2) back = nseg - 2;  /* dejar >= 2 segmentos de margen antes de expirar */
+    else if (nseg > 0 && back > nseg - 1) back = nseg - 1;
     if (back < 0) back = 0;
     return back;
 }

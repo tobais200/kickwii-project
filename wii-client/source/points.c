@@ -455,6 +455,7 @@ void points_tick(int active) {
         snprintf(p_toast, sizeof(p_toast), "%s", T("No se pudo reclamar ahora; reintentá en unos segundos"));
         return;
     }
+    if (tp_net_low()) return;
     if (now >= p_next_bal && !bal_blocked()) {
         int kind = p_en == -2 ? PK_SETTINGS : PK_BALANCE;
         int ok = kind == PK_SETTINGS ? points_url_settings(p_slug, url, sizeof(url)) : points_url_balance(p_slug, url, sizeof(url));

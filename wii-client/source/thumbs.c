@@ -528,7 +528,8 @@ static void *thread(void *a) {
         for (i = 0; i < NSLOT; i++) {
             slot_t *s = &slots[i];
             if (s->state != S_WANT) continue;
-            if (paused && !(s->emote && (w->id == 0 || s->emote == 2))) continue;   /* durante el video solo emotes (los del selector, en paralelo) */
+            if (paused && !(s->emote && (w->id == 0 || s->emote == 2))) continue;
+            if (paused && s->emote == 1 && tp_net_low()) continue;   /* durante el video solo emotes (los del selector, en paralelo) */
             if (s->emote == 1 && w->id != 0 && !paused) continue;   /* emotes del chat: siempre en un solo hilo */
             if (pick < 0 || s->used > slots[pick].used || (s->used == slots[pick].used && s->seq < slots[pick].seq)) pick = i;
         }
@@ -637,7 +638,7 @@ void emote_prewarm(void) {
 }
 void thumbs_boost(int on) {
     boosted = on ? 1 : 0;
-    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 57 : 30);   /* v1.8.1: 57 (antes 58): sobre el video (56); v1.8.4: con el colchon sano demux/audio 54 y red 50 quedan debajo, con el colchon bajo suben a 57 / 58 */
+    for (int i = 0; i < NWORK; i++) if (workers[i].th != LWP_THREAD_NULL) LWP_SetThreadPriority(workers[i].th, on ? 48 : 30);   /* v1.8.1: 57 (antes 58): sobre el video (56); v1.8.4: con el colchon sano demux/audio 54 y red 50 quedan debajo, con el colchon bajo suben a 57 / 58 */
 }
 int thumbs_shutdown(void) {
     w_quit = 1;

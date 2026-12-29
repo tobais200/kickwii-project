@@ -9,4 +9,5 @@ int sh_clock_accept(int64_t server_epoch);
 int sh_clock_expired(int64_t expiry);
 int64_t sh_clock_epoch(int y,int m,int d,int hh,int mm,int ss);
 void sh_clock_attach(void *curl);
+void sh_clock_set_ca(void *crt);
 #endif

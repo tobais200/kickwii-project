@@ -3458,6 +3458,7 @@ int main(int argc, char **argv) {
     if (fat_ok || nand_ok) cfg_load();    /* a language saved on SD/USB overrides the console language */
     t_start = gettime();
     dlog_init(fat_ok);
+    sh_ca_init();
     guard_init();   /* vigilante del hilo principal (HOME de emergencia, log, corta sockets) */
     dlog("KickWii " TV_VERSION " | IOS %d | pantalla %s | SD %s", IOS_GetVersion(), gfx_widescreen() ? "16:9" : "4:3", fat_ok ? "ok" : "no");
     dlog("almacenamiento: sd:/ %s, usb:/ %s, nand %s", fs_dev_mounted("sd:/") ? "montada" : "no", fs_dev_mounted("usb:/") ? "montado" : "no", nand_ok ? nandfs_dir() : "no"); { extern char nandfs_why[]; dlog("nand: %s", nandfs_why); }

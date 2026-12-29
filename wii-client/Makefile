@@ -124,7 +124,7 @@ else
 DEPENDS	:=	$(OFILES:.o=.d)
 
 # Keep -O2 on hot video/audio/graphics files for smooth playback
-tvplayer.o gfx.o aud_conv.o image_decode.o live_buf.o: CFLAGS += -O2
+tvplayer.o gfx.o aud_conv.o image_decode.o live_buf.o http.o: CFLAGS += -O2
 
 #---------------------------------------------------------------------------------
 # main targets

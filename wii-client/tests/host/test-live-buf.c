@@ -9,25 +9,25 @@ static long checks = 0, fails = 0;
 #define CK(x) do { checks++; if (!(x)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 static void test_targets(void) {
-    CK(lb_start_target(320) == 70);
+    CK(lb_start_target(320) == 60);
     CK(lb_start_target(64) == 60);          /* anillo chico del heap: nunca mas de nblk-4 */
-    CK(lb_start_target(0) == 70);
+    CK(lb_start_target(0) == 60);
     int st = 0;
     /* primer corte: 3 s */
-    CK(lb_rebuf_target(100000, 0, &st, 320, 30000) == 70 && st == 0);
+    CK(lb_rebuf_target(100000, 0, &st, 320, 30000) == 58 && st == 0);
     /* cortes repetidos dentro de 30 s: 4, 5, 6, 6 s */
-    CK(lb_rebuf_target(110000, 100000, &st, 320, 30000) == 94 && st == 1);
-    CK(lb_rebuf_target(120000, 110000, &st, 320, 30000) == 118 && st == 2);
-    CK(lb_rebuf_target(130000, 120000, &st, 320, 30000) == 141 && st == 3);
-    CK(lb_rebuf_target(140000, 130000, &st, 320, 30000) == 141 && st == 4);
+    CK(lb_rebuf_target(110000, 100000, &st, 320, 30000) == 76 && st == 1);
+    CK(lb_rebuf_target(120000, 110000, &st, 320, 30000) == 94 && st == 2);
+    CK(lb_rebuf_target(130000, 120000, &st, 320, 30000) == 105 && st == 3);
+    CK(lb_rebuf_target(140000, 130000, &st, 320, 30000) == 105 && st == 4);
     /* estable mas de 30 s: vuelve a 3 s */
-    CK(lb_rebuf_target(200000, 140000, &st, 320, 30000) == 70 && st == 0);
+    CK(lb_rebuf_target(200000, 140000, &st, 320, 30000) == 58 && st == 0);
     /* anillo chico */
     st = 5;
     CK(lb_rebuf_target(210000, 200000, &st, 64, 30000) == 60);
     /* reloj que retrocede: no cuenta como repetido */
     st = 3;
-    CK(lb_rebuf_target(5000, 9000, &st, 320, 30000) == 70 && st == 0);
+    CK(lb_rebuf_target(5000, 9000, &st, 320, 30000) == 58 && st == 0);
 
     CK(lb_rebuf_giveup(0, 20000, 8000, 0) == 0);    /* nada que reproducir: seguir esperando */
     CK(lb_rebuf_giveup(10, 7999, 8000, 0) == 0);
@@ -37,18 +37,18 @@ static void test_targets(void) {
 }
 
 static void test_hls(void) {
-    CK(lb_seg_queue_limit(1, 2) == 12);
-    CK(lb_seg_queue_limit(1, 4) == 8);
+    CK(lb_seg_queue_limit(1, 2) == 8);
+    CK(lb_seg_queue_limit(1, 4) == 6);
     CK(lb_seg_queue_limit(1, 6) == 5);
     CK(lb_seg_queue_limit(1, 10) == 3);
     CK(lb_seg_queue_limit(0, 2) == 3);
-    CK(lb_live_back(2, 20) == 8);
-    CK(lb_live_back(4, 20) == 8);
+    CK(lb_live_back(2, 20) == 5);
+    CK(lb_live_back(4, 20) == 5);
     CK(lb_live_back(6, 20) == 4);
     CK(lb_live_back(10, 20) == 3);
-    CK(lb_live_back(2, 5) == 4);     /* lista corta */
+    CK(lb_live_back(2, 5) == 3);     /* lista corta: deja >= 2 segmentos de margen */
     CK(lb_live_back(2, 1) == 0);
-    CK(lb_live_back(2, 0) == 8);
+    CK(lb_live_back(2, 0) == 5);
     for (int td = 1; td <= 20; td++) for (int n = 0; n < 40; n++) {
         int b = lb_live_back(td, n);
         CK(b >= 0 && (n == 0 || b <= (n > 1 ? n - 1 : 0) || (n == 1 && b == 0)));

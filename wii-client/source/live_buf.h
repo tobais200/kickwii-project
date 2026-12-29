@@ -13,10 +13,10 @@
 
 #define LB_BLKFR        2048
 #define LB_RATE         48000
-#define LB_START_BLK    70     /* ~3,0 s */
-#define LB_REBUF_BASE   70     /* ~3,0 s tras el primer corte */
-#define LB_REBUF_STEP   24     /* +1,0 s por cada corte repetido */
-#define LB_REBUF_MAX    141    /* ~6,0 s */
+#define LB_START_BLK    60     /* ~2,56 s */
+#define LB_REBUF_BASE   58     /* ~2,47 s tras el primer corte */
+#define LB_REBUF_STEP   18     /* +0,77 s por cada corte repetido */
+#define LB_REBUF_MAX    105    /* ~4,48 s */
 #define LB_BOOST_LOW    94     /* < ~4,0 s de audio por delante: red/demux por encima del video */
 #define LB_BOOST_HIGH   164    /* > ~7,0 s: prioridades normales otra vez */
 

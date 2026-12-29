@@ -19,6 +19,30 @@
 #include "cacert_pem.h"
 #include "tv.h"
 #include "wii_home.h"
+#include "clock_sync.h"
+#include "dlog.h"
+#include <mbedtls/x509_crt.h>
+
+/* v1.8.7: leer la lista de CA una sola vez al arrancar (portado de TwitchWii r22: evita ~1,8 MB/conexion TLS) */
+static mbedtls_x509_crt sh_ca; static int sh_ca_ok = 0;
+void sh_ca_init(void) {
+    if (sh_ca_ok) return;
+    unsigned char *b = malloc(cacert_pem_size + 1);
+    if (!b) return;
+    memcpy(b, cacert_pem, cacert_pem_size); b[cacert_pem_size] = 0;
+    mbedtls_x509_crt_init(&sh_ca);
+    int r = mbedtls_x509_crt_parse(&sh_ca, b, cacert_pem_size + 1);
+    free(b);
+    if (r < 0 || !sh_ca.version) { mbedtls_x509_crt_free(&sh_ca); return; }
+    sh_ca_ok = 1; sh_clock_set_ca(&sh_ca);
+    { int n = 0; const mbedtls_x509_crt *c; for (c = &sh_ca; c && c->version; c = c->next) n++; dlog("tls: %d CA leidas una vez (%d no se pudieron leer)", n, r); }
+}
+static void sh_set_ca(CURL *curl) {
+    if (sh_ca_ok) { curl_easy_setopt(curl, CURLOPT_CAINFO, NULL); curl_easy_setopt(curl, CURLOPT_CAPATH, NULL); return; }
+    struct curl_blob ca;
+    ca.data = (void *)cacert_pem; ca.len = cacert_pem_size; ca.flags = CURL_BLOB_NOCOPY;
+    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+}
 
 #define SH_MAX_RESP (2 * 1024 * 1024)
 
@@ -111,10 +135,10 @@ static int request_impl(const char *method, const char *url, const char *const *
     curl = curl_easy_init();
     if (!curl) { r->res = CURLE_FAILED_INIT; snprintf(r->err, sizeof(r->err), T("No se pudo iniciar libcurl.")); return r->res; }
     errbuf[0] = 0;
-    ca.data = (void *)cacert_pem; ca.len = cacert_pem_size; ca.flags = CURL_BLOB_NOCOPY;
+    (void)ca;
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, ua ? ua : TV_UA);
-    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+    sh_set_ca(curl);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     sh_clock_attach(curl);
@@ -193,11 +217,9 @@ void sh_error_text(const sh_resp_t *r, char *out, int outsz) {
 }
 
 void sh_curl_common(void *c, char *errbuf) {
-    struct curl_blob ca;
     CURL *curl = (CURL *)c;
-    ca.data = (void *)cacert_pem; ca.len = cacert_pem_size; ca.flags = CURL_BLOB_NOCOPY;
     curl_easy_setopt(curl, CURLOPT_USERAGENT, TV_UA);
-    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &ca);
+    sh_set_ca(curl);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     sh_clock_attach(curl);

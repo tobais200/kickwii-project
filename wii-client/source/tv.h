@@ -17,7 +17,7 @@
 
 #include "clock_sync.h"
 
-#define TV_VERSION "1.8.6"
+#define TV_VERSION "1.8.7"
 #define TV_UA          "Mozilla/5.0 (Nintendo Wii; U; ; 3642; es) AppleWebKit/535.19 (KHTML, like Gecko) KickWii/" TV_VERSION
 #define TV_CFG_DIR     "sd:/apps/KickWii/"
 #define TV_APP_NAME    "KickWii"
@@ -145,6 +145,7 @@ int   sh_cfg_read(const char *name, char *buf, int sz);
 int   sh_cfg_write(const char *name, const char *value);
 char *sh_strdup(const char *s);
 char *sh_html_to_text(const char *html);
+void  sh_ca_init(void);
 void  sh_curl_common(void *curl, char *errbuf);
 int   sh_request(const char *method, const char *url, const char *const *headers, const char *body, const char *ua, sh_resp_t *r);
 void  sh_resp_free(sh_resp_t *r);
@@ -405,6 +406,7 @@ void  tp_set_volume(int v);
 int   tp_volume(void);
 const tv_pic_t *tp_picture(void);
 int   tp_has_video(void);
+int tp_net_low(void);
 int   tp_has_audio(void);
 int   tp_vmode(void);
 const char *tp_mode_text(void);

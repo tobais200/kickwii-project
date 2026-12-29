@@ -76,9 +76,12 @@ static int clock_verify(void *ctx,mbedtls_x509_crt *crt,int depth,uint32_t *flag
     if(now-SH_CLOCK_GRACE>to) *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
     return 0;
 }
+static mbedtls_x509_crt *shared_ca;
+void sh_clock_set_ca(void *crt) { shared_ca=(mbedtls_x509_crt *)crt; }
 static CURLcode clock_ctx(CURL *c,void *config,void *opaque) {
     (void)c;(void)opaque;
     mbedtls_ssl_conf_verify((mbedtls_ssl_config *)config,clock_verify,NULL);
+    if(shared_ca) mbedtls_ssl_conf_ca_chain((mbedtls_ssl_config *)config,shared_ca,NULL);
     return CURLE_OK;
 }
 void sh_clock_attach(void *c) {
