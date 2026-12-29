@@ -1177,6 +1177,7 @@ static void *dmx_thread_body(void *arg) {
     double off[2] = { 0, 0 }, rawlast[2] = { -1e18, -1e18 }, v_last_n = -1;
     int rawok[2] = { 0, 0 };
     int pend[2] = { 0, 0 };   /* v1.8.7 r4: pend[i] = la pista i salto y corrigio su off[], y la otra todavia no salto */
+    double pend_age = 0.0;    /* segundos que la otra pista siguio en la linea vieja desde ese salto */
 #define TL_JUMP 1.5
     u64 t_start = gettime();
     (void)arg;
@@ -1240,22 +1241,39 @@ static void *dmx_thread_body(void *arg) {
                 double raw = (pk->dts != AV_NOPTS_VALUE ? pk->dts : pk->pts) * tb;
                 if (!rawok[tr]) { off[tr] = rawok[oth] ? off[oth] : 0.0; pend[oth] = 0; }
                 else if (fabs(raw - rawlast[tr]) > TL_JUMP) {
-                    /* v1.8.7 r4: antes se copiaba off[oth] si el ultimo raw de la otra pista estaba a <= 3 s, aunque
-                       esa pista no hubiera saltado: los saltos entre TL_JUMP y 3 s quedaban sin corregir. Ahora se
-                       reutiliza off[oth] solo si la otra pista ya salto a esta linea nueva (pend), o si ese off deja esta
-                       pista continua. Asi la segunda pista en saltar toma el mismo off aunque su salto difiera un poco. */
+                    /* v1.8.7 r5: copiar off[oth] solo si la otra pista ya salto y este PTS cae en su linea nueva.
+                       Sin excepciones por continuidad: anchor puede diferir de la linea de los paquetes y un salto
+                       apenas mayor que TL_JUMP volveria a copiar el off de una pista que no salto. */
                     double step = (pk->duration > 0) ? pk->duration * tb : 0.04;
                     if (step <= 0 || step > 0.5) step = 0.04;
                     double anchor;
                     if (tr == 0) anchor = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;          /* a_next = fin del ultimo audio */
                     else anchor = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;    /* ultimo video + un cuadro */
-                    if (rawok[oth] && (pend[oth] || fabs((raw + off[oth]) - anchor) <= TL_JUMP)) {
+                    if (rawok[oth] && pend[oth] && fabs(raw - rawlast[oth]) <= 3.0) {
                         off[tr] = off[oth]; pend[oth] = 0; pend[tr] = 0;
                     }
                     else {
                         /* primera en saltar: seguir donde terminaba esta misma pista */
-                        off[tr] = anchor - raw; pend[tr] = 1; pend[oth] = 0;
+                        off[tr] = anchor - raw; pend[tr] = 1; pend[oth] = 0; pend_age = 0.0;
                         dlog("demux: salto PTS pista %d (%.2f -> %.2f s), off=%.2f", tr, rawlast[tr], raw, off[tr]);
+                    }
+                } else if (pend[oth]) {
+                    /* salto chico (<= TL_JUMP): unirse solo si este PTS esta en la linea nueva y usarla deja la salida
+                       claramente mas continua que conservar el off actual. La linea vieja tambien puede estar cerca. */
+                    int join = 0;
+                    if (rawok[oth] && fabs(raw - rawlast[oth]) <= 3.0) {
+                        double st_step = (pk->duration > 0) ? pk->duration * tb : 0.04;
+                        if (st_step <= 0 || st_step > 0.5) st_step = 0.04;
+                        double keep_err = fabs((raw - rawlast[tr]) - st_step);
+                        double join_err = fabs((raw + off[oth]) - (rawlast[tr] + off[tr]) - st_step);
+                        join = join_err <= 0.5 && keep_err >= join_err + 0.5;
+                    }
+                    if (join) {
+                        off[tr] = off[oth]; pend[oth] = 0; pend[tr] = 0;
+                    } else {
+                        /* esta pista sigue en la linea vieja: el salto pendiente vence a los 3 s */
+                        pend_age += fabs(raw - rawlast[tr]);
+                        if (pend_age > 3.0) pend[oth] = 0;
                     }
                 }
                 rawlast[tr] = raw; rawok[tr] = 1;
