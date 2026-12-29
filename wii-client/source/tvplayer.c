@@ -173,7 +173,7 @@ static volatile u32 last_seg_ms = 0;
 static volatile u64 last_rx_t = 0;
 static volatile long long cur_seq = -1;
 static int n_restart = 0, restart_streak = 0, wd_phase = 0;
-static u64 wd_t = 0, err_t = 0, last_clk_move = 0, wd_log_t = 0, restart_ok_t = 0;
+static u64 wd_t = 0, err_t = 0; static volatile u64 last_clk_move = 0; static u64 wd_log_t = 0, restart_ok_t = 0;
 static double last_clk_val = -1;
 static u64 refresh_hist[6];
 static int refresh_hist_n = 0;
@@ -329,16 +329,16 @@ static int rebuf_target(void) {
 static void starve_begin(void) {
     u64 now = gettime();
     unsigned long now_ms = (unsigned long)ticks_to_millisecs(now);
-    rebuf_tgt = lb_rebuf_target(now_ms, last_starve_ms, &starve_streak, NBLK, 30000);
-    last_starve_ms = now_ms ? now_ms : 1;
-    starve_t0 = now;
+    rebuf_tgt = lb_rebuf_target(now_ms, rd_u64(&last_starve_ms), &starve_streak, NBLK, 30000);
+    wr_u64(&last_starve_ms, now_ms ? now_ms : 1);
+    wr_u64(&starve_t0, now);
 }
 static int rebuf_ready(void) {
     int fb = full_blocks();
     if (net_eof || abort_req) return 1;
     if (fb >= rebuf_target()) return 1;
     /* v1.8.4: si en 8 s no se junta el colchon, reanudar con lo que haya (nunca quedarse mudo esperando) */
-    if (starve_t0 && lb_rebuf_giveup(fb, (unsigned long)ticks_to_millisecs(gettime() - starve_t0), REBUF_GIVEUP_MS, 0)) return 1;
+    { u64 st0 = rd_u64(&starve_t0); if (st0 && lb_rebuf_giveup(fb, (unsigned long)ticks_to_millisecs(gettime() - st0), REBUF_GIVEUP_MS, 0)) return 1; }
     return 0;
 }
 static void prio_adapt(void);
@@ -354,7 +354,7 @@ static void voice_cb(s32 v) {
             int prev = (k + NBLK - 1) % NBLK, done = (k + NBLK - 2) % NBLK;
             blk_state[k] = B_QUEUED;
             if (blk_state[done] == B_QUEUED) blk_state[done] = B_FREE;
-            clk_pts = blk_pts[prev]; clk_t0 = gettime(); clk_valid = 1;
+            { u32 l = IRQ_Disable(); clk_pts = blk_pts[prev]; clk_t0 = gettime(); clk_valid = 1; IRQ_Restore(l); }
             alevel = blk_peak[prev] / 32768.0f;
             play_next = (k + 1) % NBLK;
             starved = 0;
@@ -371,7 +371,7 @@ static void voice_start(void) {
     play_next = (k + 1) % NBLK;
     starved = 0;
     voice_on = 1;
-    clk_pts = blk_pts[k]; clk_t0 = gettime(); clk_valid = 1;
+    { u32 l = IRQ_Disable(); clk_pts = blk_pts[k]; clk_t0 = gettime(); clk_valid = 1; IRQ_Restore(l); }
     ASND_SetVoice(0, VOICE_STEREO_16BIT, 48000, 0, blk[k], BLKBYTES, volume, volume, voice_cb);
 }
 
@@ -381,7 +381,7 @@ static void voice_reset(void) {
     ASND_StopVoice(0);
     for (i = 0; i < NBLK; i++) blk_state[i] = B_FREE;
     play_next = 0; wr_blk = 0; wr_fill = 0; starved = 0; clk_valid = 0; alevel = 0;
-    starve_t0 = 0; rebuf_tgt = LB_REBUF_BASE;
+    wr_u64(&starve_t0, 0); rebuf_tgt = LB_REBUF_BASE;
 }
 
 static int full_blocks(void) {
@@ -394,14 +394,18 @@ static double tp_clock(int *valid) {
     if (paused) { *valid = pause_clk_ok; return pause_clk; }
     if (has_audio) {
         if (!clk_valid) { *valid = 0; return 0; }
-        double e = ticks_to_microsecs(gettime() - clk_t0) / 1e6;
+        u64 c0; double cp;
+        { u32 l = IRQ_Disable(); c0 = clk_t0; cp = clk_pts; IRQ_Restore(l); }   /* v1.8.7 r3: clk_t0/clk_pts los escribe la interrupcion de audio */
+        double e = ticks_to_microsecs(gettime() - c0) / 1e6;
         if (e > BLKFR / 48000.0 * 1.5) e = BLKFR / 48000.0 * 1.5;
         *valid = 1;
-        return clk_pts + e;
+        return cp + e;
     }
     if (!anchor_ok) { *valid = 0; return 0; }
     *valid = 1;
-    return anchor_pts + ticks_to_microsecs(gettime() - anchor_t) / 1e6;
+    u64 a0; double ap;
+    { u32 l = IRQ_Disable(); a0 = anchor_t; ap = anchor_pts; IRQ_Restore(l); }
+    return ap + ticks_to_microsecs(gettime() - a0) / 1e6;
 }
 
 void tp_init(void) {
@@ -432,7 +436,7 @@ void tp_init(void) {
 
 /* v1.8.1: al pasar a reproduciendo, el vigilante cuenta desde aca (un arranque lento no es "video congelado") */
 static void go_playing(void) {
-    if (pstate != TP_PLAYING) { u64 n = gettime(); last_show_t = n; last_clk_move = n; }
+    if (pstate != TP_PLAYING) { u64 n = gettime(); wr_u64(&last_show_t, n); wr_u64(&last_clk_move, n); }
     pstate = TP_PLAYING;
 }
 
@@ -521,7 +525,7 @@ static size_t mem_wr(char *p, size_t s, size_t m, void *u) {
         b->d = nd; b->cap = ncap;
     }
     memcpy(b->d + b->n, p, n); b->n += n; b->d[b->n] = 0;
-    net_bytes += n; wr_u64(&last_rx_t, gettime());
+    { u32 l = IRQ_Disable(); net_bytes += n; IRQ_Restore(l); } wr_u64(&last_rx_t, gettime());
     return n;
 }
 static int net_prog(void *c, curl_off_t a, curl_off_t b, curl_off_t d, curl_off_t e) {
@@ -1033,7 +1037,7 @@ static void *net_thread_body(void) {
                 if (abort_req) { sp_free(s.d); break; }
                 sq_push(s.d, (int)s.n);
                 got++; n_seg_ok++; seg_streak = 0;
-                wr_u64(&last_seg_t, gettime()); cur_seq = seq0 + i;
+                wr_u64(&last_seg_t, gettime()); wr_u64((volatile u64 *)&cur_seq, (u64)(seq0 + i));
             } else if (!abort_req) {
                 n_seg_fail++;
                 if (clip_mode && (last_code == 403 || last_code == 401 || last_code == 404)) { FATAL(T("Kick denego el acceso al clip (%ld)."), last_code); LST_DONE(m); goto fail; }
@@ -1045,7 +1049,7 @@ static void *net_thread_body(void) {
             if (fallback_url[0] && has_video && pstate == TP_PLAYING) {
                 u64 now = gettime();
                 u64 lpc = rd_u64(&last_pic_call);
-                if (ticks_to_millisecs(now - lpc) > 300 || paused || (unpause_t && ticks_to_millisecs(now - unpause_t) < 4000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
+                if (ticks_to_millisecs(now - lpc) > 300 || paused || (rd_u64(&unpause_t) && ticks_to_millisecs(now - rd_u64(&unpause_t)) < 4000)) cpu_t = 0;   /* menu abierto o pausa: no medir */
                 else if (!cpu_t) { cpu_t = now; cpu_d0 = ndropped; cpu_f0 = nframes; cpu_s0 = nshown; }
                 else if (ticks_to_millisecs(now - cpu_t) >= 8000) {   /* ventana 8 s (antes 12) */
                     int dd = ndropped - cpu_d0, ff = nframes - cpu_f0, ss = nshown - cpu_s0;
@@ -1237,8 +1241,13 @@ static void *dmx_thread_body(void *arg) {
                 else if (fabs(raw - rawlast[tr]) > TL_JUMP) {
                     if (rawok[oth] && fabs(raw - rawlast[oth]) <= 3.0) off[tr] = off[oth];
                     else {
-                        double anchor = a_next > v_last_n ? a_next : v_last_n;
-                        if (anchor < 0) anchor = rawlast[tr] + off[tr] + 0.04;
+                        /* v1.8.7 r3: el ancla sale de la propia pista que salta (el video se demuxea adelantado, asi que
+                           max(a_next, v_last_n) adelantaba el audio ~0,6 s). La otra pista reutiliza este mismo off[] cuando salta. */
+                        double step = (pk->duration > 0) ? pk->duration * tb : 0.04;
+                        if (step <= 0 || step > 0.5) step = 0.04;
+                        double anchor;
+                        if (tr == 0) anchor = a_next >= 0 ? a_next : rawlast[0] + off[0] + step;          /* a_next = fin del ultimo audio */
+                        else anchor = v_last_n >= 0 ? v_last_n + step : rawlast[1] + off[1] + step;    /* ultimo video + un cuadro */
                         off[tr] = anchor - raw;
                         dlog("demux: salto PTS pista %d (%.2f -> %.2f s), off=%.2f", tr, rawlast[tr], raw, off[tr]);
                     }
@@ -1451,7 +1460,7 @@ const tv_pic_t *tp_picture(void) {
     u64 now0 = gettime();
     if (last_pic_call && ticks_to_millisecs(now0 - last_pic_call) > 1000) {
         /* volvemos de un menu: no contar ese tiempo como video congelado */
-        last_show_t = now0; last_clk_move = now0;
+        wr_u64(&last_show_t, now0); wr_u64(&last_clk_move, now0);
     }
     if (pstate == TP_PLAYING && st_last_call && !paused) { int dt = (int)ticks_to_millisecs(now0 - st_last_call); if (dt > 50 && dt < 2000) { st.loop++; if (dt > st.loopmax) st.loopmax = dt; } }
     st_last_call = now0;
@@ -1469,10 +1478,10 @@ const tv_pic_t *tp_picture(void) {
         else if (valid && pics[minp].pts > clock + 2.5) best = minp;     /* salto de tiempo */
         else if (!has_audio && !anchor_ok) best = minp;
         /* el reloj del audio no avanza (DSP sin datos): seguir con reloj de pared */
-        else if (has_audio && (starved || !valid) && ticks_to_millisecs(now0 - last_show_t) > 700) best = minp;
+        else if (has_audio && (starved || !valid) && ticks_to_millisecs(now0 - rd_u64(&last_show_t)) > 700) best = minp;
     }
     if (best >= 0) {
-        if (!has_audio && (!anchor_ok || fabs(pics[best].pts - clock) > 2.5)) { anchor_pts = pics[best].pts; anchor_t = gettime(); anchor_ok = 1; }
+        if (!has_audio && (!anchor_ok || fabs(pics[best].pts - clock) > 2.5)) { { u32 l = IRQ_Disable(); anchor_pts = pics[best].pts; anchor_t = gettime(); IRQ_Restore(l); } anchor_ok = 1; }
         for (i = 0; i < NPIC; i++)
             if (i != best && pic_state[i] == P_READY && pics[i].pts <= pics[best].pts) { pic_state[i] = P_FREE; st.skip++; }
         if (pstate == TP_PLAYING && !paused) {
@@ -1487,7 +1496,7 @@ const tv_pic_t *tp_picture(void) {
         pic_state[best] = P_CUR;
         cur_pic = best;
         nshown++; fps_cnt++;
-        last_show_t = now0;
+        wr_u64(&last_show_t, now0);
         if (pstate == TP_PLAYING) wait_pic = 0;
     }
     LWP_MutexUnlock(mtx);
@@ -1571,7 +1580,7 @@ static void wd_tick(void) {
         pipeline_reset();
         abort_req = 0; perr[0] = 0;
         pstate = TP_CONNECTING;
-        { u64 t = gettime(); play_t0 = last_show_t = last_clk_move = restart_ok_t = t; wr_u64(&last_seg_t, t); } err_t = 0;
+        { u64 t = gettime(); play_t0 = restart_ok_t = t; wr_u64(&last_seg_t, t); wr_u64(&last_show_t, t); wr_u64(&last_clk_move, t); } err_t = 0;
         wd_phase = 0;
         if (!start_threads()) { snprintf(perr, sizeof(perr), T("No se pudieron crear los hilos.")); pstate = TP_ERROR; fatal_err = 1; }
         return;
@@ -1581,8 +1590,8 @@ static void wd_tick(void) {
         wd_log_t = now; mem_line(ml, sizeof(ml));
         dlog("estado %d %s | %s | %.1f fps mostrados %d decod %d desc %d | segs %d/%d fallos, ultimo %u ms seq %lld | colas seg %d (%d KB) vq %d (%d KB) audio %d/%d blq%s reanud %d colchon %d blq boost %d | red %lld KB | renov %d baja %d reinicios %d | %s",
              pstate, pstate == TP_ERROR ? perr : "", variant_info, fps_val, nshown, nframes, ndropped,
-             n_seg_ok, n_seg_fail, (unsigned)last_seg_ms, cur_seq, sq_count, sq_bytes >> 10, vq_count(), vq_bytes >> 10,
-             full_blocks(), NBLK, starved ? T(" SIN AUDIO") : "", st_rebuf, rebuf_tgt, prio_boost, net_bytes >> 10, n_refresh, n_downgrade, n_restart, ml);
+             n_seg_ok, n_seg_fail, (unsigned)last_seg_ms, (long long)rd_u64((volatile u64 *)&cur_seq), sq_count, sq_bytes >> 10, vq_count(), vq_bytes >> 10,
+             full_blocks(), NBLK, starved ? T(" SIN AUDIO") : "", st_rebuf, rebuf_tgt, prio_boost, (long long)rd_u64((volatile u64 *)&net_bytes) >> 10, n_refresh, n_downgrade, n_restart, ml);
         { static int said = 0; if (n_sock_kill != said) { said = n_sock_kill; dlog("sockets cortados por el vigilante: %d", n_sock_kill); } }
     }
     {   /* v1.8.7: cortar solo el socket de lista o segmento colgado sin matar el keep-alive sano */
@@ -1622,14 +1631,14 @@ static void wd_tick(void) {
         return;
     }
     if (pstate != TP_PLAYING) return;
-    if (paused) { last_show_t = last_clk_move = now; wr_u64(&last_seg_t, now); return; }
+    if (paused) { wr_u64(&last_show_t, now); wr_u64(&last_clk_move, now); wr_u64(&last_seg_t, now); return; }
     if (clip_mode) {
         /* corte al largo del clip (los segmentos del VOD duran 10 s y se pasan un poco) */
         int cv = 0; double cc = has_audio ? tp_clock(&cv) : 0;
         if (cv && pts_first_ok) { if (clip_dur > 0 && seek_base + (cc - pts_first) > clip_dur + 1.0) { dlog("clip: fin por duracion (%d s)", clip_dur); pstate = TP_ENDED; abort_req = 1; return; } }
-        u32 np = ticks_to_millisecs(now - last_show_t), nk = ticks_to_millisecs(now - last_clk_move);
-        if (has_audio) { if (cv && fabs(cc - last_clk_val) > 0.05) { last_clk_val = cc; last_clk_move = now; } }
-        else last_clk_move = now;
+        u32 np = ticks_to_millisecs(now - rd_u64(&last_show_t)), nk = ticks_to_millisecs(now - rd_u64(&last_clk_move));
+        if (has_audio) { if (cv && fabs(cc - last_clk_val) > 0.05) { last_clk_val = cc; wr_u64(&last_clk_move, now); } }
+        else wr_u64(&last_clk_move, now);
         if (net_eof && dmx_done && sq_count == 0 && vq_count() == 0 && (!has_video || np > 1500) && (!has_audio || nk > 1500)) { dlog("clip: fin"); pstate = TP_ENDED; return; }
         { u64 ls_a = rd_u64(&last_seg_t); if (!net_eof && now > ls_a && ticks_to_millisecs(now - ls_a) > 30000) { wd_restart(N_("no llegan segmentos")); return; } }
         return;
@@ -1637,12 +1646,12 @@ static void wd_tick(void) {
     /* el reloj del audio avanza? */
     if (has_audio) {
         int v = 0; double c = tp_clock(&v);
-        if (v && fabs(c - last_clk_val) > 0.05) { last_clk_val = c; last_clk_move = now; }
-    } else last_clk_move = now;
+        if (v && fabs(c - last_clk_val) > 0.05) { last_clk_val = c; wr_u64(&last_clk_move, now); }
+    } else wr_u64(&last_clk_move, now);
     u64 ls = rd_u64(&last_seg_t);
     u32 no_seg = now > ls ? ticks_to_millisecs(now - ls) : 0;
-    u32 no_pic = now > last_show_t ? ticks_to_millisecs(now - last_show_t) : 0;
-    u32 no_clk = now > last_clk_move ? ticks_to_millisecs(now - last_clk_move) : 0;
+    u32 no_pic = now > rd_u64(&last_show_t) ? ticks_to_millisecs(now - rd_u64(&last_show_t)) : 0;
+    u32 no_clk = now > rd_u64(&last_clk_move) ? ticks_to_millisecs(now - rd_u64(&last_clk_move)) : 0;
     if (!net_eof && no_seg > 20000) { wd_restart(N_("no llegan segmentos")); return; }
     if (has_video && cur_vmode != VM_AUDIO && no_pic > 10000) { wd_restart(N_("video congelado")); return; }
     if (has_audio && no_clk > 10000) { wd_restart(N_("audio detenido")); return; }
@@ -1669,7 +1678,7 @@ void tp_guard(int level) {
 }
 void tp_guard_info(char *o, int n) {
     snprintf(o, n, "video: estado %d fase %d hilos red%d/demux%d/video%d | decod %d mostrados %d | segs %d colas seg %d vq %d audio %d blq%s | red %lld KB",
-             pstate, wd_phase, !net_done, !dmx_done, !vid_done, nframes, nshown, n_seg_ok, sq_count, vq_count(), full_blocks(), starved ? T(" SIN AUDIO") : "", net_bytes >> 10);
+             pstate, wd_phase, !net_done, !dmx_done, !vid_done, nframes, nshown, n_seg_ok, sq_count, vq_count(), full_blocks(), starved ? T(" SIN AUDIO") : "", (long long)rd_u64((volatile u64 *)&net_bytes) >> 10);
 }
 
 static int start_threads(void) {
@@ -1693,7 +1702,7 @@ void tp_stop(void) {
     pstate = TP_IDLE; abort_req = 0; wd_phase = 0;
     paused = 0; pause_seen = 0; live_delay = 0; seek_target = seek_disp = -1; seek_base = skip_rel = 0; vod_total = 0;
     nframes = ndropped = nshown = 0; wait_pic = 1; wait_t = gettime();
-    net_bytes = 0; variant_info[0] = 0; pstatus[0] = 0;
+    wr_u64((volatile u64 *)&net_bytes, 0); variant_info[0] = 0; pstatus[0] = 0;
 }
 
 /* v1.6: salida de la app. tp_stop() espera (acotado) a los hilos de red/demux/video cortando sus sockets; si alguno
@@ -1747,7 +1756,7 @@ int tp_play(const char *url, int vmode) {
     cur_vmode = vmode;
     n_refresh = 0; n_downgrade = 0;
     n_restart = restart_streak = 0; lowq = 0; n_sock_kill = 0; fatal_err = 0; refresh_hist_n = 0;
-    n_seg_ok = n_seg_fail = 0; last_seg_ms = 0; cur_seq = -1; err_t = 0; last_clk_val = -1;
+    n_seg_ok = n_seg_fail = 0; last_seg_ms = 0; wr_u64((volatile u64 *)&cur_seq, (u64)-1LL); err_t = 0; last_clk_val = -1;
     snprintf(purl, sizeof(purl), "%s", url);
 #ifdef STRESSTEST
     {
@@ -1763,11 +1772,11 @@ int tp_play(const char *url, int vmode) {
         char h[96]; dlog_host(purl, h, sizeof(h));
         dlog("player: play %s (limite %dp, renovable %d, modo %d, audio %d blq = %.1f s en %s, arranque %d blq)", h, lim_h, refresh_api[0] != 0, vmode,
              NBLK, NBLK * BLKFR / 48000.0, ring_mem2 ? "MEM2" : "heap", start_target());
-        last_starve_ms = 0; starve_streak = 0;
+        wr_u64(&last_starve_ms, 0); starve_streak = 0;
         wait_pic = 1; wait_t = gettime();
     }
     pstate = TP_CONNECTING;
-    { u64 t = gettime(); play_t0 = last_show_t = last_clk_move = restart_ok_t = wd_log_t = t; wr_u64(&last_seg_t, t); }
+    { u64 t = gettime(); play_t0 = restart_ok_t = wd_log_t = t; wr_u64(&last_seg_t, t); wr_u64(&last_show_t, t); wr_u64(&last_clk_move, t); }
     if (!sh_net_ready()) { snprintf(perr, sizeof(perr), T("La red no está disponible.")); pstate = TP_ERROR; return 0; }
     if (!start_threads()) {
         snprintf(perr, sizeof(perr), T("No se pudieron crear los hilos.")); pstate = TP_ERROR; fatal_err = 1; return 0;
@@ -1788,7 +1797,7 @@ const char *tp_status(void) {
         snprintf(s, sizeof(s), T("Cargando %d%%"), has_audio ? (fb * 100 / start_target() > 99 ? 99 : fb * 100 / start_target()) : 50);
         return s; }
     case TP_PLAYING:
-        if (has_video && cur_vmode != VM_AUDIO && last_show_t && ticks_to_millisecs(gettime() - last_show_t) > 3000) return T("Esperando video...");
+        if (has_video && cur_vmode != VM_AUDIO && rd_u64(&last_show_t) && ticks_to_millisecs(gettime() - rd_u64(&last_show_t)) > 3000) return T("Esperando video...");
         if (paused) return T("En pausa");
         if (seek_disp >= 0) return T("Buscando...");
         return clip_mode ? (vod_mode ? T("Reproduciendo VOD") : T("Reproduciendo clip")) : (live_delay >= 2 ? T("Detr\xc3\xa1s del vivo") : T("En vivo"));
@@ -1822,11 +1831,11 @@ float tp_audio_level(void) { return voice_on ? alevel : 0; }
 double tp_fps(void) { return fps_val; }
 int tp_frames(void) { return nframes; }
 int tp_dropped(void) { return ndropped; }
-long long tp_bytes(void) { return net_bytes; }
+long long tp_bytes(void) { return (long long)rd_u64((volatile u64 *)&net_bytes); }
 void tp_stats(char *o, int sz) {
     snprintf(o, sz, T("%s%s%dx%d  %.0f fps  buf %.1fs  red %lld KB  desc %d%s"),
              variant_info, variant_info[0] ? " | " : "", stream_w, stream_h, fps_val,
-             full_blocks() * BLKFR / 48000.0, net_bytes >> 10, ndropped, n_refresh ? T("  token renovado") : "");
+             full_blocks() * BLKFR / 48000.0, (long long)rd_u64((volatile u64 *)&net_bytes) >> 10, ndropped, n_refresh ? T("  token renovado") : "");
     if (n_restart) { int l = strlen(o); snprintf(o + l, sz > l ? sz - l : 0, T("  reconexiones %d"), n_restart); }
 }
 
@@ -1843,8 +1852,8 @@ void tp_pause(int on) {
     } else {
         u64 now = gettime(), dt = now - pause_t0;
         if (!clip_mode) live_delay += ticks_to_microsecs(dt) / 1e6;
-        clk_t0 += dt; anchor_t += dt;
-        last_show_t = last_clk_move = now; wr_u64(&last_seg_t, now); unpause_t = now;
+        { u32 l = IRQ_Disable(); clk_t0 += dt; anchor_t += dt; IRQ_Restore(l); }   /* v1.8.7 r3: sin interrupciones en medio del += de 64 bits */
+        wr_u64(&last_show_t, now); wr_u64(&last_clk_move, now); wr_u64(&last_seg_t, now); wr_u64(&unpause_t, now);
         paused = 0;
         if (voice_on) ASND_PauseVoice(0, 0);
         dlog("player: reanudar (detras del vivo %.0f s)", live_delay);
